@@ -1,6 +1,5 @@
 package com.example.nfc_hordeshooter.ui.screens
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -18,7 +16,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,65 +34,66 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.example.nfc_hordeshooter.data.CharacterProfile
-import com.example.nfc_hordeshooter.data.EquipmentSlot
+import com.example.nfc_hordeshooter.data.CharacterArchetype
+import com.example.nfc_hordeshooter.data.TagCharacter
 import com.example.nfc_hordeshooter.game.HordeArenaCanvas
 import com.example.nfc_hordeshooter.game.HordeGameEngine
 import com.example.nfc_hordeshooter.game.HordeGameState
 import com.example.nfc_hordeshooter.game.Vec2
-import com.example.nfc_hordeshooter.ui.components.drawableRes
 import com.example.nfc_hordeshooter.ui.theme.NfcHordeshooterTheme
 import kotlin.math.roundToInt
 
 /**
- * Spielbildschirm für den 2D-Horde-Slayer-Prototyp.
+ * Spielbildschirm für den reinen Roguelike-2D-Horde-Slayer.
  *
- * Steuert die Frame-Schleife über [HordeGameEngine], zeigt ein klares HUD für Level, HP,
- * Highscore und Ausrüstungs-Icons, pausiert beim Level-Up zur Auswahl zwischen Helm, Brust
- * und Beine und speichert Fortschritt lokal.
+ * Zeigt Tag-Charaktername, Archetyp, HP, Score und Tag-Highscore.
+ * Bei einem neuen Highscore am Run-Ende wird der Spieler aufgefordert, den NFC-Tag
+ * zum Zurückschreiben ans Gerät zu halten.
  */
 @Composable
 fun GameScreen(
-    profile: CharacterProfile,
-    upgradeCostProvider: (EquipmentSlot) -> Int,
-    onSelectLevelUpUpgrade: (reachedLevel: Int, slot: EquipmentSlot) -> CharacterProfile,
-    onRunEnded: (score: Int, earnedCoins: Int, reachedLevel: Int) -> Unit,
-    onUpgradeEquipment: (EquipmentSlot) -> CharacterProfile?,
+    character: TagCharacter,
+    pendingHighscoreSave: Boolean,
+    highscoreSaveStatus: String?,
+    onRunEnded: (score: Int) -> Unit,
+    onRestartRun: () -> Unit,
     onBackToScanner: () -> Unit,
-    modifier: Modifier = Modifier,
-    feedbackMessage: String? = null
+    modifier: Modifier = Modifier
 ) {
     val engine = remember { HordeGameEngine() }
     var arenaSize by remember { mutableStateOf(Size.Zero) }
     var runCounter by remember { mutableIntStateOf(0) }
     var moveInput by remember { mutableStateOf(Vec2.ZERO) }
 
-    val initialHighscoreForRun = remember(profile.characterId, runCounter) { profile.highscore }
+    val previousHighscoreForRun = remember(character.tagUidHex, character.name, runCounter) {
+        character.highscore
+    }
 
-    var gameState by remember(profile.characterId, runCounter) {
+    var gameState by remember(character.tagUidHex, character.name, character.archetype, runCounter) {
         mutableStateOf(
             engine.createInitialState(
-                profile = profile,
+                character = character,
                 arenaWidth = arenaSize.width,
                 arenaHeight = arenaSize.height
             )
         )
     }
 
-    var hasReportedGameOver by remember(profile.characterId, runCounter) { mutableStateOf(false) }
+    var hasReportedGameOver by remember(character.tagUidHex, character.name, runCounter) {
+        mutableStateOf(false)
+    }
 
-    LaunchedEffect(profile.characterId, runCounter, gameState.pendingLevelUp, gameState.isGameOver) {
-        if (gameState.pendingLevelUp || gameState.isGameOver) {
+    LaunchedEffect(character.tagUidHex, character.name, character.archetype, runCounter, gameState.isGameOver) {
+        if (gameState.isGameOver) {
             moveInput = Vec2.ZERO
             return@LaunchedEffect
         }
 
         var lastFrameNanos = 0L
-        while (!gameState.isGameOver && !gameState.pendingLevelUp) {
+        while (!gameState.isGameOver) {
             withFrameNanos { frameNanos ->
                 if (lastFrameNanos != 0L) {
                     val deltaSec = (frameNanos - lastFrameNanos) / 1_000_000_000f
@@ -110,8 +108,7 @@ fun GameScreen(
         if (gameState.isGameOver && !hasReportedGameOver) {
             hasReportedGameOver = true
             moveInput = Vec2.ZERO
-            val earnedCoins = calculateEarnedCoins(gameState)
-            onRunEnded(gameState.score, earnedCoins, gameState.currentLevel)
+            onRunEnded(gameState.score)
         }
     }
 
@@ -127,7 +124,7 @@ fun GameScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             GameHudHeader(
-                profile = profile,
+                character = character,
                 gameState = gameState,
                 onBackToScanner = onBackToScanner
             )
@@ -147,9 +144,9 @@ fun GameScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                if (!gameState.isGameOver && !gameState.pendingLevelUp && gameState.elapsedSec < 3f) {
+                if (!gameState.isGameOver && gameState.elapsedSec < 3f) {
                     Text(
-                        text = "Tippen & ziehen zum Bewegen · Nahangriff läuft automatisch",
+                        text = "Tippen & ziehen zum Bewegen · Angriff läuft automatisch",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
                         modifier = Modifier
@@ -158,44 +155,19 @@ fun GameScreen(
                     )
                 }
 
-                if (gameState.pendingLevelUp && !gameState.isGameOver) {
-                    LevelUpOverlay(
-                        reachedLevel = gameState.currentLevel,
-                        profile = profile,
-                        onSelectSlot = { slot ->
-                            val updatedProfile = onSelectLevelUpUpgrade(gameState.currentLevel, slot)
-                            gameState = engine.applyProfileUpgrade(
-                                state = gameState,
-                                updatedProfile = updatedProfile,
-                                clearPendingLevelUp = true
-                            )
-                        }
-                    )
-                }
-
                 if (gameState.isGameOver) {
                     GameOverOverlay(
-                        profile = profile,
+                        character = character,
                         gameState = gameState,
-                        previousHighscore = initialHighscoreForRun,
-                        earnedCoins = calculateEarnedCoins(gameState),
-                        upgradeCostProvider = upgradeCostProvider,
-                        onUpgradeEquipment = { slot ->
-                            val updatedProfile = onUpgradeEquipment(slot)
-                            if (updatedProfile != null) {
-                                gameState = engine.applyProfileUpgrade(
-                                    state = gameState,
-                                    updatedProfile = updatedProfile,
-                                    clearPendingLevelUp = false
-                                )
-                            }
-                        },
+                        previousHighscore = previousHighscoreForRun,
+                        pendingHighscoreSave = pendingHighscoreSave,
+                        highscoreSaveStatus = highscoreSaveStatus,
                         onRestartRun = {
                             moveInput = Vec2.ZERO
+                            onRestartRun()
                             runCounter += 1
                         },
-                        onBackToScanner = onBackToScanner,
-                        feedbackMessage = feedbackMessage
+                        onBackToScanner = onBackToScanner
                     )
                 }
             }
@@ -205,7 +177,7 @@ fun GameScreen(
 
 @Composable
 private fun GameHudHeader(
-    profile: CharacterProfile,
+    character: TagCharacter,
     gameState: HordeGameState,
     onBackToScanner: () -> Unit
 ) {
@@ -215,7 +187,6 @@ private fun GameHudHeader(
     } else {
         0f
     }
-    val displayedHighscore = maxOf(profile.highscore, gameState.score)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -232,37 +203,21 @@ private fun GameHudHeader(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
-                        text = profile.displayName,
+                        text = character.name,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        EquipmentSlot.entries.forEach { slot ->
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Image(
-                                    painter = painterResource(slot.drawableRes()),
-                                    contentDescription = slot.label,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "${profile.levelFor(slot)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = "${character.archetype.displayName} · ${character.archetype.roleLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(character.archetype.accentColorArgb)
+                    )
                 }
 
                 TextButton(onClick = onBackToScanner) {
@@ -270,17 +225,11 @@ private fun GameHudHeader(
                 }
             }
 
-            // Kompakte HUD-Leiste für Level, HP, Score und Highscore
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                HudPill(
-                    label = "Level",
-                    value = gameState.currentLevel.toString(),
-                    accentColor = MaterialTheme.colorScheme.secondary
-                )
                 HudPill(
                     label = "HP",
                     value = "${player.hp}/${player.maxHp}",
@@ -296,13 +245,17 @@ private fun GameHudHeader(
                     accentColor = MaterialTheme.colorScheme.primary
                 )
                 HudPill(
-                    label = "Highscore",
-                    value = displayedHighscore.toString(),
-                    accentColor = MaterialTheme.colorScheme.onSurface
+                    label = "Tag Highscore",
+                    value = character.highscore.toString(),
+                    accentColor = MaterialTheme.colorScheme.secondary
+                )
+                HudPill(
+                    label = "Kills / Zeit",
+                    value = "${gameState.kills} · ${gameState.elapsedSec.roundToInt()}s",
+                    accentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            // HP-Balken
             LinearProgressIndicator(
                 progress = { hpProgress },
                 modifier = Modifier
@@ -316,38 +269,6 @@ private fun GameHudHeader(
                 },
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
-
-            // Level- / XP-Balken
-            Column(
-                modifier = Modifier.padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "XP ${gameState.currentXp} / ${gameState.xpToNextLevel}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                    Text(
-                        text = "Kills: ${gameState.kills} · ${gameState.elapsedSec.roundToInt()}s",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                LinearProgressIndicator(
-                    progress = { gameState.xpProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp)
-                        .height(6.dp),
-                    color = MaterialTheme.colorScheme.secondary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-            }
         }
     }
 }
@@ -374,100 +295,16 @@ private fun HudPill(
 }
 
 @Composable
-private fun LevelUpOverlay(
-    reachedLevel: Int,
-    profile: CharacterProfile,
-    onSelectSlot: (EquipmentSlot) -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f))
-            .padding(16.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
-            modifier = Modifier
-                .widthIn(max = 520.dp)
-                .fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Level-Up! Level $reachedLevel",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-                Text(
-                    text = "Wähle eine der drei Ausrüstungs-Verbesserungen:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                EquipmentSlot.entries.forEach { slot ->
-                    val currentGearLevel = profile.levelFor(slot)
-                    val effectDescription = when (slot) {
-                        EquipmentSlot.HELM -> "+8 Schaden & schnellerer Angriff"
-                        EquipmentSlot.BRUST -> "+20 Max-HP & +2 Schadensreduktion"
-                        EquipmentSlot.BEINE -> "+25 Bewegungsgeschwindigkeit"
-                    }
-
-                    OutlinedButton(
-                        onClick = { onSelectSlot(slot) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(slot.drawableRes()),
-                                contentDescription = slot.label,
-                                modifier = Modifier.size(30.dp)
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "${slot.label}: Stufe $currentGearLevel → ${currentGearLevel + 1}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = effectDescription,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun GameOverOverlay(
-    profile: CharacterProfile,
+    character: TagCharacter,
     gameState: HordeGameState,
     previousHighscore: Int,
-    earnedCoins: Int,
-    upgradeCostProvider: (EquipmentSlot) -> Int,
-    onUpgradeEquipment: (EquipmentSlot) -> Unit,
+    pendingHighscoreSave: Boolean,
+    highscoreSaveStatus: String?,
     onRestartRun: () -> Unit,
-    onBackToScanner: () -> Unit,
-    feedbackMessage: String?
+    onBackToScanner: () -> Unit
 ) {
-    val isNewHighscore = gameState.score > previousHighscore
+    val beatPreviousHighscore = gameState.score > previousHighscore
 
     Box(
         modifier = Modifier
@@ -488,7 +325,7 @@ private fun GameOverOverlay(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
                     .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -496,19 +333,19 @@ private fun GameOverOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Run beendet",
+                        text = "Game Over",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.error
                     )
 
-                    if (isNewHighscore) {
+                    if (beatPreviousHighscore) {
                         Surface(
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Text(
-                                text = "Neuer Highscore!",
+                                text = "New Highscore!",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -522,62 +359,35 @@ private fun GameOverOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    RunStat(label = "Run-Score", value = gameState.score.toString())
-                    RunStat(label = "Highscore", value = profile.highscore.toString())
-                    RunStat(label = "Level", value = profile.level.toString())
-                    RunStat(label = "+Coins", value = "+$earnedCoins")
+                    RunStat(label = "Run Score", value = gameState.score.toString())
+                    RunStat(label = "Tag Highscore", value = character.highscore.toString())
+                    RunStat(label = "Kills", value = gameState.kills.toString())
+                    RunStat(label = "Time", value = "${gameState.elapsedSec.roundToInt()}s")
                 }
 
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
-                )
-
-                Text(
-                    text = "AUSRÜSTUNG MIT COINS VERBESSERN (${profile.coins} C)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    EquipmentSlot.entries.forEach { slot ->
-                        val cost = upgradeCostProvider(slot)
-                        OutlinedButton(
-                            onClick = { onUpgradeEquipment(slot) },
-                            enabled = profile.coins >= cost,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Image(
-                                    painter = painterResource(slot.drawableRes()),
-                                    contentDescription = slot.label,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = "${slot.label} Lv.${profile.levelFor(slot)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "$cost C",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        }
+                if (beatPreviousHighscore || pendingHighscoreSave || !highscoreSaveStatus.isNullOrBlank()) {
+                    val statusText = when {
+                        !highscoreSaveStatus.isNullOrBlank() -> highscoreSaveStatus
+                        pendingHighscoreSave -> "Hold your NFC tag to the device to save"
+                        else -> "Highscore saved on NFC tag."
                     }
-                }
-
-                if (!feedbackMessage.isNullOrBlank()) {
-                    Text(
-                        text = feedbackMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (pendingHighscoreSave) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color(0xFF4CAF50)
+                            },
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
                 }
 
                 Button(
@@ -587,7 +397,7 @@ private fun GameOverOverlay(
                         .height(50.dp)
                 ) {
                     Text(
-                        text = "Erneut spielen",
+                        text = "Play Again",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -599,7 +409,7 @@ private fun GameOverOverlay(
                         .fillMaxWidth()
                         .height(48.dp)
                 ) {
-                    Text(text = "Zurück zum NFC-Scanner")
+                    Text(text = "Back to NFC Scanner")
                 }
             }
         }
@@ -623,30 +433,22 @@ private fun RunStat(label: String, value: String) {
     }
 }
 
-private fun calculateEarnedCoins(gameState: HordeGameState): Int {
-    return maxOf(5, gameState.kills * 2)
-}
-
 @Preview(name = "2D Horde-Arena")
 @Composable
 private fun GameScreenPreview() {
     NfcHordeshooterTheme(darkTheme = true) {
-        val sampleProfile = CharacterProfile(
-            characterId = "cyber_ranger_01",
-            displayName = "Cyber Ranger 01",
-            level = 3,
-            highscore = 950,
-            coins = 25,
-            helmLevel = 1,
-            brustLevel = 2,
-            beineLevel = 0
-        )
         GameScreen(
-            profile = sampleProfile,
-            upgradeCostProvider = { 10 },
-            onSelectLevelUpUpgrade = { _, _ -> sampleProfile },
-            onRunEnded = { _, _, _ -> },
-            onUpgradeEquipment = { null },
+            character = TagCharacter(
+                tagUidHex = "04A1B2C3",
+                archetype = CharacterArchetype.CYBER_RANGER,
+                name = "Blaze",
+                highscore = 1280,
+                isWritable = true
+            ),
+            pendingHighscoreSave = false,
+            highscoreSaveStatus = null,
+            onRunEnded = {},
+            onRestartRun = {},
             onBackToScanner = {}
         )
     }

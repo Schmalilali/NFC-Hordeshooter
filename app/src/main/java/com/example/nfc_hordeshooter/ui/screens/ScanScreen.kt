@@ -1,5 +1,6 @@
 package com.example.nfc_hordeshooter.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -23,8 +24,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,32 +38,34 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.nfc_hordeshooter.data.CharacterArchetype
-import com.example.nfc_hordeshooter.data.CharacterProfile
-import com.example.nfc_hordeshooter.data.EquipmentSlot
-import com.example.nfc_hordeshooter.nfc.CharacterIdSource
-import com.example.nfc_hordeshooter.ui.components.drawableRes
+import com.example.nfc_hordeshooter.data.TagCharacter
+import com.example.nfc_hordeshooter.nfc.NfcTagCodec
 import com.example.nfc_hordeshooter.ui.components.spriteRes
+import com.example.nfc_hordeshooter.ui.state.CharacterCreatorState
 import com.example.nfc_hordeshooter.ui.state.NfcScanStatus
 import com.example.nfc_hordeshooter.ui.state.ScanUiState
+import com.example.nfc_hordeshooter.ui.state.ScannerMode
 import com.example.nfc_hordeshooter.ui.theme.NfcHordeshooterTheme
 
 /**
- * Start- und Scanner-Bildschirm des Demo-Spiels.
+ * Scanner- und Character-Creator-Bildschirm.
  *
- * Zeigt:
- * - Den aktuellen NFC-Scan-Status
- * - Die aus dem NFC-Tag gelesene `characterId` samt geladenem Profil
- *   (Archetyp-Sprite, Level, Highscore und Ausrüstungs-Icons für Helm, Brust und Beine)
- * - Übersicht der drei spielbaren Charaktere (inkl. Demo-Auswahl bei fehlendem NFC-Chip)
- * - Den Button zum Starten des Spiels
+ * Im `SCAN`-Modus werden NFC-Charakter-Tags eingelesen (inkl. direkter Weiterleitung bei
+ * leeren Tags). Im `CREATE`-Modus lassen sich neue Charaktere auf beschreibbare NFC-Tags
+ * schreiben.
  */
 @Composable
 fun ScanScreen(
     uiState: ScanUiState,
-    onStartGame: (characterId: String) -> Unit,
+    onStartGame: (TagCharacter) -> Unit,
+    onOpenCreator: () -> Unit,
+    onCloseCreator: () -> Unit,
+    onSelectCreatorArchetype: (CharacterArchetype) -> Unit,
+    onCreatorNameChanged: (String) -> Unit,
+    onConfirmOverwrite: () -> Unit,
+    onCancelOverwrite: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenNfcSettings: () -> Unit = {},
-    onSelectDemoCharacter: (characterId: String) -> Unit = {}
+    onOpenNfcSettings: () -> Unit = {}
 ) {
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -72,46 +77,23 @@ fun ScanScreen(
                 .systemBarsPadding(),
             contentAlignment = Alignment.TopCenter
         ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 600.dp)
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    ScreenHeader()
-
-                    ScanStatusCard(
-                        scanStatus = uiState.scanStatus,
-                        statusDetail = uiState.statusDetail,
-                        onOpenNfcSettings = onOpenNfcSettings
-                    )
-
-                    CharacterResultCard(
-                        characterId = uiState.characterId,
-                        idSource = uiState.idSource,
-                        profile = uiState.characterProfile,
-                        isNewCharacter = uiState.isNewCharacter
-                    )
-
-                    AvailableCharactersCard(
-                        activeArchetype = uiState.characterProfile?.archetype,
-                        allowDemoSelection = uiState.scanStatus == NfcScanStatus.NFC_UNSUPPORTED ||
-                            uiState.scanStatus == NfcScanStatus.NFC_DISABLED,
-                        onSelectDemoCharacter = onSelectDemoCharacter
-                    )
-                }
-
-                StartGameSection(
-                    characterId = uiState.characterId,
-                    canStartGame = uiState.canStartGame,
-                    onStartGame = onStartGame
+            if (uiState.mode == ScannerMode.SCAN) {
+                ScanModeContent(
+                    uiState = uiState,
+                    onStartGame = onStartGame,
+                    onOpenCreator = onOpenCreator,
+                    onOpenNfcSettings = onOpenNfcSettings
+                )
+            } else {
+                CharacterCreatorContent(
+                    scanStatus = uiState.scanStatus,
+                    creatorState = uiState.creatorState,
+                    onCloseCreator = onCloseCreator,
+                    onSelectArchetype = onSelectCreatorArchetype,
+                    onNameChanged = onCreatorNameChanged,
+                    onConfirmOverwrite = onConfirmOverwrite,
+                    onCancelOverwrite = onCancelOverwrite,
+                    onOpenNfcSettings = onOpenNfcSettings
                 )
             }
         }
@@ -119,19 +101,92 @@ fun ScanScreen(
 }
 
 @Composable
-private fun ScreenHeader() {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = "NFC Hordeshooter",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Text(
-            text = "Scanne einen NFC-Tag, um einen der drei Charaktere für die Demo-Runde zu laden.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+private fun ScanModeContent(
+    uiState: ScanUiState,
+    onStartGame: (TagCharacter) -> Unit,
+    onOpenCreator: () -> Unit,
+    onOpenNfcSettings: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = 600.dp)
+            .fillMaxSize()
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "NFC Hordeshooter",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Scan your NFC character tag to play.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                OutlinedButton(onClick = onOpenCreator) {
+                    Text(text = "Create Tag")
+                }
+            }
+
+            ScanStatusCard(
+                scanStatus = uiState.scanStatus,
+                statusDetail = uiState.statusDetail,
+                onOpenCreator = onOpenCreator,
+                onOpenNfcSettings = onOpenNfcSettings
+            )
+
+            ScannedCharacterCard(character = uiState.scannedCharacter)
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { uiState.scannedCharacter?.let(onStartGame) },
+                enabled = uiState.canStartGame,
+                modifier = Modifier
+                    .widthIn(max = 320.dp)
+                    .fillMaxWidth()
+                    .height(54.dp)
+            ) {
+                Text(
+                    text = "Start Game",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (!uiState.canStartGame) {
+                Text(
+                    text = "Scan a character NFC tag or create one to start.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 
@@ -139,11 +194,13 @@ private fun ScreenHeader() {
 private fun ScanStatusCard(
     scanStatus: NfcScanStatus,
     statusDetail: String?,
+    onOpenCreator: () -> Unit,
     onOpenNfcSettings: () -> Unit
 ) {
     val indicatorColor = when (scanStatus) {
         NfcScanStatus.WAITING_FOR_TAG -> MaterialTheme.colorScheme.primary
         NfcScanStatus.TAG_SCANNED -> Color(0xFF4CAF50)
+        NfcScanStatus.BLANK_TAG_DETECTED,
         NfcScanStatus.NFC_DISABLED -> MaterialTheme.colorScheme.secondary
         NfcScanStatus.NFC_UNSUPPORTED,
         NfcScanStatus.SCAN_ERROR -> MaterialTheme.colorScheme.error
@@ -156,11 +213,11 @@ private fun ScanStatusCard(
         )
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "SCAN-STATUS",
+                text = "SCAN STATUS",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -184,10 +241,17 @@ private fun ScanStatusCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            if (scanStatus == NfcScanStatus.BLANK_TAG_DETECTED) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Button(onClick = onOpenCreator) {
+                    Text(text = "Blank tag detected — Create character on this tag")
+                }
+            }
+
             if (scanStatus == NfcScanStatus.NFC_DISABLED) {
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 OutlinedButton(onClick = onOpenNfcSettings) {
-                    Text(text = "NFC-Einstellungen öffnen")
+                    Text(text = "Open NFC Settings")
                 }
             }
         }
@@ -195,12 +259,7 @@ private fun ScanStatusCard(
 }
 
 @Composable
-private fun CharacterResultCard(
-    characterId: String?,
-    idSource: CharacterIdSource?,
-    profile: CharacterProfile?,
-    isNewCharacter: Boolean
-) {
+private fun ScannedCharacterCard(character: TagCharacter?) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -208,76 +267,69 @@ private fun CharacterResultCard(
         )
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "ERKANNTE CHARACTER-ID",
+                text = "TAG CHARACTER",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (profile != null) {
+            if (character == null) {
+                Text(
+                    text = "No character tag loaded",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.size(56.dp)
+                        modifier = Modifier.size(60.dp)
                     ) {
                         Image(
-                            painter = painterResource(profile.archetype.spriteRes()),
-                            contentDescription = profile.archetype.displayName,
+                            painter = painterResource(character.archetype.spriteRes()),
+                            contentDescription = character.archetype.displayName,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(6.dp)
                         )
                     }
-                }
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = characterId ?: "Noch kein NFC-Tag gescannt",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontFamily = if (characterId != null) FontFamily.Monospace else FontFamily.Default,
-                        fontWeight = FontWeight.Bold,
-                        color = if (characterId != null) {
-                            Color(profile?.archetype?.accentColorArgb ?: 0xFF4DD0E1L)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-
-                    if (profile != null) {
-                        val originSuffix = if (isNewCharacter) " · Neu angelegt" else " · Profil geladen"
-                        val sourceLabel = when (idSource) {
-                            CharacterIdSource.NDEF_TEXT -> "NDEF-Text$originSuffix"
-                            CharacterIdSource.TAG_ID -> "Tag-ID$originSuffix"
-                            null -> if (isNewCharacter) "Demo · Neu angelegt" else "Demo · Geladen"
-                        }
-
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         Text(
-                            text = "${profile.archetype.displayName} (${profile.archetype.roleLabel})",
+                            text = character.name,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(character.archetype.accentColorArgb)
+                        )
+                        Text(
+                            text = "${character.archetype.displayName} · ${character.archetype.roleLabel}",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = "${profile.displayName} · $sourceLabel",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (!character.tagUidHex.isNullOrBlank()) {
+                            Text(
+                                text = "UID: ${character.tagUidHex}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
-            }
 
-            if (profile != null) {
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
                 )
@@ -286,32 +338,11 @@ private fun CharacterResultCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    ProfileMetric(label = "Level", value = profile.level.toString())
-                    ProfileMetric(label = "Highscore", value = profile.highscore.toString())
-                    ProfileMetric(label = "Coins", value = profile.coins.toString())
-                }
-
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f)
-                )
-
-                Text(
-                    text = "AUSRÜSTUNGSSTUFEN",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    EquipmentSlot.entries.forEach { slot ->
-                        EquipmentLevelBadge(
-                            slot = slot,
-                            level = profile.levelFor(slot),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    StatCell(label = "Tag Highscore", value = character.highscore.toString())
+                    StatCell(label = "HP", value = character.archetype.baseHp.toString())
+                    StatCell(label = "Damage", value = character.archetype.baseDamage.toString())
+                    StatCell(label = "Speed", value = character.archetype.baseSpeed.toInt().toString())
+                    StatCell(label = "Range", value = character.archetype.attackRadius.toInt().toString())
                 }
             }
         }
@@ -319,70 +350,96 @@ private fun CharacterResultCard(
 }
 
 @Composable
-private fun AvailableCharactersCard(
-    activeArchetype: CharacterArchetype?,
-    allowDemoSelection: Boolean,
-    onSelectDemoCharacter: (String) -> Unit
+private fun CharacterCreatorContent(
+    scanStatus: NfcScanStatus,
+    creatorState: CharacterCreatorState,
+    onCloseCreator: () -> Unit,
+    onSelectArchetype: (CharacterArchetype) -> Unit,
+    onNameChanged: (String) -> Unit,
+    onConfirmOverwrite: () -> Unit,
+    onCancelOverwrite: () -> Unit,
+    onOpenNfcSettings: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
+    val nfcReady = scanStatus != NfcScanStatus.NFC_DISABLED && scanStatus != NfcScanStatus.NFC_UNSUPPORTED
+
+    Column(
+        modifier = Modifier
+            .widthIn(max = 600.dp)
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (allowDemoSelection) {
-                    "3 MÖGLICHE CHARAKTERE (DEMO-AUSWAHL OHNE NFC)"
-                } else {
-                    "3 MÖGLICHE CHARAKTERE"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = "Create Character Tag",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
             )
+            TextButton(onClick = onCloseCreator) {
+                Text(text = "Back to Scanner")
+            }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CharacterArchetype.entries.forEach { archetype ->
-                    val isSelected = archetype == activeArchetype
-                    Surface(
-                        onClick = {
-                            if (allowDemoSelection) {
-                                onSelectDemoCharacter(archetype.defaultId)
-                            }
-                        },
-                        enabled = allowDemoSelection,
-                        modifier = Modifier.weight(1f),
-                        shape = MaterialTheme.shapes.small,
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        }
+        // Step A: Archetype Picker
+        Text(
+            text = "1. CHOOSE ARCHETYPE",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CharacterArchetype.entries.forEach { archetype ->
+                val isSelected = archetype == creatorState.selectedArchetype
+                val accent = Color(archetype.accentColorArgb)
+
+                Surface(
+                    onClick = { onSelectArchetype(archetype) },
+                    shape = MaterialTheme.shapes.medium,
+                    color = if (isSelected) {
+                        accent.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) accent else MaterialTheme.colorScheme.surfaceVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Image(
+                            painter = painterResource(archetype.spriteRes()),
+                            contentDescription = archetype.displayName,
+                            modifier = Modifier.size(44.dp)
+                        )
                         Column(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Image(
-                                painter = painterResource(archetype.spriteRes()),
-                                contentDescription = archetype.displayName,
-                                modifier = Modifier.size(32.dp)
-                            )
                             Text(
                                 text = archetype.displayName,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
+                                color = accent
+                            )
+                            Text(
+                                text = archetype.roleLabel,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "HP ${archetype.baseHp} · DMG ${archetype.baseDamage}",
+                                text = "HP ${archetype.baseHp} · SPD ${archetype.baseSpeed.toInt()} · " +
+                                    "DMG ${archetype.baseDamage} · CD ${archetype.baseAttackCooldownSec}s · RNG ${archetype.attackRadius.toInt()}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -391,11 +448,141 @@ private fun AvailableCharactersCard(
                 }
             }
         }
+
+        // Step B: Character Name
+        Text(
+            text = "2. CHARACTER NAME",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        OutlinedTextField(
+            value = creatorState.characterName,
+            onValueChange = { raw ->
+                val filtered = raw.filterNot { it.isISOControl() || it == NfcTagCodec.DELIMITER }
+                if (filtered.length <= NfcTagCodec.MAX_NAME_LENGTH) {
+                    onNameChanged(filtered)
+                }
+            },
+            label = { Text("Name (max. ${NfcTagCodec.MAX_NAME_LENGTH} chars)") },
+            placeholder = { Text("e.g. Blaze") },
+            singleLine = true,
+            isError = creatorState.characterName.isNotEmpty() && !creatorState.isInputValid,
+            supportingText = {
+                Text("${creatorState.sanitizedName.length}/${NfcTagCodec.MAX_NAME_LENGTH} characters")
+            },
+            modifier = Modifier
+                .widthIn(max = 488.dp)
+                .fillMaxWidth()
+        )
+
+        // Step C: Tap to Write Prompt / Overwrite Confirmation
+        Text(
+            text = "3. WRITE TO NFC TAG",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        val overwriteTarget = creatorState.confirmOverwriteCharacter
+        if (overwriteTarget != null) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "This tag already contains ${overwriteTarget.name} (Highscore: ${overwriteTarget.highscore}). Overwrite?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onCancelOverwrite,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Cancel")
+                        }
+                        Button(
+                            onClick = onConfirmOverwrite,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Confirm")
+                        }
+                    }
+                }
+            }
+        } else {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val promptText = when {
+                        scanStatus == NfcScanStatus.NFC_UNSUPPORTED ->
+                            "NFC is not supported on this device."
+                        scanStatus == NfcScanStatus.NFC_DISABLED ->
+                            "Enable NFC in Android settings to write a character tag."
+                        !creatorState.isInputValid ->
+                            "Enter a character name above to enable tag writing."
+                        creatorState.allowOverwrite ->
+                            "Overwrite confirmed — hold the same NFC tag to the back of the device to write."
+                        else ->
+                            "Hold a blank or rewritable NFC tag to the back of the device to write."
+                    }
+
+                    Text(
+                        text = promptText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (creatorState.isInputValid && nfcReady) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (creatorState.isInputValid && nfcReady) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+
+                    if (scanStatus == NfcScanStatus.NFC_DISABLED) {
+                        OutlinedButton(onClick = onOpenNfcSettings) {
+                            Text("Open NFC Settings")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!creatorState.writeFeedback.isNullOrBlank()) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = creatorState.writeFeedback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun ProfileMetric(label: String, value: String) {
+private fun StatCell(label: String, value: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = label,
@@ -411,114 +598,53 @@ private fun ProfileMetric(label: String, value: String) {
     }
 }
 
-@Composable
-private fun EquipmentLevelBadge(
-    slot: EquipmentSlot,
-    level: Int,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surface
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Image(
-                painter = painterResource(slot.drawableRes()),
-                contentDescription = slot.label,
-                modifier = Modifier.size(24.dp)
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    text = slot.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "Lv. $level",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StartGameSection(
-    characterId: String?,
-    canStartGame: Boolean,
-    onStartGame: (characterId: String) -> Unit
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Button(
-            onClick = { characterId?.let(onStartGame) },
-            enabled = canStartGame,
-            modifier = Modifier
-                .widthIn(max = 320.dp)
-                .fillMaxWidth()
-                .height(54.dp)
-        ) {
-            Text(
-                text = "Spiel starten",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        if (!canStartGame) {
-            Text(
-                text = "Scanne zuerst einen NFC-Tag, um den Spielstart freizuschalten.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Preview(name = "Warten auf NFC-Tag")
-@Composable
-private fun ScanScreenWaitingPreview() {
-    NfcHordeshooterTheme(darkTheme = true) {
-        ScanScreen(
-            uiState = ScanUiState(scanStatus = NfcScanStatus.WAITING_FOR_TAG),
-            onStartGame = {}
-        )
-    }
-}
-
-@Preview(name = "Tag und Profil erkannt")
+@Preview(name = "Scanner - Tag Loaded")
 @Composable
 private fun ScanScreenScannedPreview() {
     NfcHordeshooterTheme(darkTheme = true) {
         ScanScreen(
             uiState = ScanUiState(
+                mode = ScannerMode.SCAN,
                 scanStatus = NfcScanStatus.TAG_SCANNED,
-                characterId = "cyber_ranger_01",
-                idSource = CharacterIdSource.NDEF_TEXT,
-                characterProfile = CharacterProfile(
-                    characterId = "cyber_ranger_01",
-                    displayName = "Cyber Ranger 01",
+                scannedCharacter = TagCharacter(
+                    tagUidHex = "04A1B2C3",
                     archetype = CharacterArchetype.CYBER_RANGER,
-                    level = 4,
+                    name = "Blaze",
                     highscore = 1280,
-                    coins = 35,
-                    helmLevel = 2,
-                    brustLevel = 3,
-                    beineLevel = 1
-                ),
-                isNewCharacter = false
+                    isWritable = true
+                )
             ),
-            onStartGame = {}
+            onStartGame = {},
+            onOpenCreator = {},
+            onCloseCreator = {},
+            onSelectCreatorArchetype = {},
+            onCreatorNameChanged = {},
+            onConfirmOverwrite = {},
+            onCancelOverwrite = {}
+        )
+    }
+}
+
+@Preview(name = "Character Creator")
+@Composable
+private fun ScanScreenCreatorPreview() {
+    NfcHordeshooterTheme(darkTheme = true) {
+        ScanScreen(
+            uiState = ScanUiState(
+                mode = ScannerMode.CREATE,
+                scanStatus = NfcScanStatus.WAITING_FOR_TAG,
+                creatorState = CharacterCreatorState(
+                    selectedArchetype = CharacterArchetype.IRON_VANGUARD,
+                    characterName = "Titan"
+                )
+            ),
+            onStartGame = {},
+            onOpenCreator = {},
+            onCloseCreator = {},
+            onSelectCreatorArchetype = {},
+            onCreatorNameChanged = {},
+            onConfirmOverwrite = {},
+            onCancelOverwrite = {}
         )
     }
 }

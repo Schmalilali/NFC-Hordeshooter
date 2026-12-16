@@ -3,6 +3,21 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Versioning scheme: MAJOR.MINOR.PATCH-alpha
+// - MAJOR: 0 while in alpha (1+ indicates full release)
+// - MINOR: increment for major version/feature changes
+// - PATCH: increment for gameplay changes and fixes
+val appVersionMajor = 0
+val appVersionMinor = 2
+val appVersionPatch = 0
+val appVersionSuffix = "-alpha"
+val appVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch$appVersionSuffix"
+val appVersionCode = appVersionMajor * 10_000 + appVersionMinor * 100 + appVersionPatch
+
+base {
+    archivesName.set("NFC-Hordeshooter-$appVersionName")
+}
+
 android {
     namespace = "com.example.nfc_hordeshooter"
     compileSdk {
@@ -13,8 +28,8 @@ android {
         applicationId = "com.example.nfc_hordeshooter"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -1,0 +1,23 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Windschnittige Pfeil-Silhouette (zeigt nach oben) -->
+    <path
+        android:fillColor="#E65100"
+        android:strokeColor="#FFE082"
+        android:strokeWidth="1.6"
+        android:pathData="M24,3 L41,38 L24,30 L7,38 Z" />
+
+    <!-- Innerer Energie-Kern -->
+    <path
+        android:fillColor="#FF9100"
+        android:pathData="M24,11 L33,31 L24,26 L15,31 Z" />
+
+    <!-- Leuchtende Spitze / Visier -->
+    <path
+        android:fillColor="#FFF59D"
+        android:pathData="M24,8 L28,19 L24,17 L20,19 Z" />
+</vector>

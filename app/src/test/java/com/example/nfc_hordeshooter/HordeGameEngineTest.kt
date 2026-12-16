@@ -1,8 +1,11 @@
 package com.example.nfc_hordeshooter
 
-import com.example.nfc_hordeshooter.data.CharacterProfile
-import com.example.nfc_hordeshooter.data.EquipmentSlot
+import com.example.nfc_hordeshooter.data.CharacterArchetype
+import com.example.nfc_hordeshooter.data.TagCharacter
+import com.example.nfc_hordeshooter.game.AttackEffect
+import com.example.nfc_hordeshooter.game.DashPhase
 import com.example.nfc_hordeshooter.game.EnemyEntity
+import com.example.nfc_hordeshooter.game.EnemyType
 import com.example.nfc_hordeshooter.game.HordeGameEngine
 import com.example.nfc_hordeshooter.game.Vec2
 import org.junit.Assert.assertEquals
@@ -13,16 +16,49 @@ import kotlin.random.Random
 
 class HordeGameEngineTest {
 
-    private val defaultProfile = CharacterProfile(
-        characterId = "cyber_ranger_01",
-        displayName = "Cyber Ranger 01"
+    private val rangerCharacter = TagCharacter(
+        tagUidHex = "04A1B2C3",
+        archetype = CharacterArchetype.CYBER_RANGER,
+        name = "Blaze"
     )
+
+    private val vanguardCharacter = TagCharacter(
+        tagUidHex = "04D4E5F6",
+        archetype = CharacterArchetype.IRON_VANGUARD,
+        name = "Titan"
+    )
+
+    private val strikerCharacter = TagCharacter(
+        tagUidHex = "04112233",
+        archetype = CharacterArchetype.VOLT_STRIKER,
+        name = "Nova"
+    )
+
+    @Test
+    fun createInitialState_usesPureArchetypeBaseStats() {
+        val engine = HordeGameEngine(Random(1))
+
+        val rangerState = engine.createInitialState(rangerCharacter, 600f, 800f)
+        assertEquals(CharacterArchetype.CYBER_RANGER.baseHp, rangerState.player.maxHp)
+        assertEquals(CharacterArchetype.CYBER_RANGER.baseSpeed, rangerState.player.moveSpeed)
+        assertEquals(CharacterArchetype.CYBER_RANGER.baseDamage, rangerState.player.attackDamage)
+        assertEquals(CharacterArchetype.CYBER_RANGER.attackRadius, rangerState.player.attackRadius)
+
+        val vanguardState = engine.createInitialState(vanguardCharacter, 600f, 800f)
+        assertEquals(CharacterArchetype.IRON_VANGUARD.baseHp, vanguardState.player.maxHp)
+        assertEquals(CharacterArchetype.IRON_VANGUARD.baseDamage, vanguardState.player.attackDamage)
+
+        val strikerState = engine.createInitialState(strikerCharacter, 600f, 800f)
+        assertEquals(CharacterArchetype.VOLT_STRIKER.baseHp, strikerState.player.maxHp)
+        assertEquals(CharacterArchetype.VOLT_STRIKER.baseSpeed, strikerState.player.moveSpeed)
+        assertEquals(11, strikerState.player.attackDamage)
+    }
 
     @Test
     fun playerMovesInBothAxesWithInputAndClampsInsideArena() {
         val engine = HordeGameEngine(Random(1))
         var state = engine.createInitialState(
-            profile = defaultProfile,
+            character = rangerCharacter,
             arenaWidth = 400f,
             arenaHeight = 400f
         )
@@ -42,7 +78,7 @@ class HordeGameEngineTest {
     fun enemiesSpawnPeriodicallyAndMoveTowardPlayer() {
         val engine = HordeGameEngine(Random(42))
         var state = engine.createInitialState(
-            profile = defaultProfile,
+            character = rangerCharacter,
             arenaWidth = 800f,
             arenaHeight = 800f
         )
@@ -63,91 +99,123 @@ class HordeGameEngineTest {
     }
 
     @Test
-    fun killingEnemiesFillsXpBarAndPausesOnLevelUpUntilUpgradeApplied() {
-        val engine = HordeGameEngine(Random(7))
-        val baseState = engine.createInitialState(
-            profile = defaultProfile,
-            arenaWidth = 800f,
-            arenaHeight = 800f
+    fun cyberRangerShootsThreeArrowsInWalkingDirectionAtLongRange() {
+        val engine = HordeGameEngine(Random(2))
+        val baseState = engine.createInitialState(rangerCharacter, 800f, 800f)
+
+        val farEnemy = EnemyEntity(
+            id = 1L,
+            position = baseState.player.position + Vec2(280f, 0f),
+            hp = 45,
+            maxHp = 45
+        )
+        val readyState = baseState.copy(
+            player = baseState.player.copy(facing = Vec2(1f, 0f)),
+            enemies = listOf(farEnemy),
+            spawnTimerSec = 99f
         )
 
-        // 3 Gegner in Angriffsreichweite mit jeweils 20 HP (werden in einem Schlag besiegt = 30 XP -> Level-Up)
-        val enemies = (1L..3L).map { id ->
-            EnemyEntity(
-                id = id,
-                position = baseState.player.position + Vec2(40f, 0f),
-                hp = 20,
-                maxHp = 45
-            )
+        val afterShot = engine.step(readyState, deltaSec = 0.02f, moveInput = Vec2(1f, 0f))
+        assertEquals(3, afterShot.projectiles.size)
+        assertTrue(afterShot.projectiles.all { it.velocity.x > 0f })
+
+        val targetAtLongRange = EnemyEntity(
+            id = 2L,
+            position = baseState.player.position + Vec2(185f, 0f),
+            hp = 20,
+            maxHp = 45
+        )
+        assertTrue(rangerCharacter.archetype.attackRadius >= 200f)
+        var combatState = baseState.copy(
+            player = baseState.player.copy(facing = Vec2(1f, 0f)),
+            enemies = listOf(targetAtLongRange),
+            spawnTimerSec = 99f
+        )
+        repeat(14) {
+            combatState = engine.step(combatState, deltaSec = 0.03f, moveInput = Vec2.ZERO)
         }
-        val preKillState = baseState.copy(
-            enemies = enemies,
-            spawnTimerSec = 10f
-        )
-
-        val levelUpState = engine.step(preKillState, deltaSec = 0.02f, moveInput = Vec2.ZERO)
-
-        assertEquals(3, levelUpState.kills)
-        assertEquals(2, levelUpState.currentLevel)
-        assertTrue(levelUpState.pendingLevelUp)
-
-        // Während pendingLevelUp aktiv ist, pausiert die Simulation.
-        val posBeforePause = levelUpState.player.position
-        val pausedStep = engine.step(levelUpState, deltaSec = 0.05f, moveInput = Vec2(1f, 0f))
-        assertEquals(posBeforePause, pausedStep.player.position)
-
-        // Nach Auswahl eines Upgrades (Helm) läuft das Spiel mit erhöhten Werten weiter.
-        val upgradedProfile = defaultProfile.withUpgradedSlot(EquipmentSlot.HELM).copy(level = 2)
-        val resumed = engine.applyProfileUpgrade(pausedStep, upgradedProfile)
-        assertFalse(resumed.pendingLevelUp)
-        assertTrue(resumed.player.attackDamage > baseState.player.attackDamage)
-        assertTrue(resumed.player.attackCooldownSec < baseState.player.attackCooldownSec)
+        assertTrue(combatState.enemies.isEmpty())
+        assertEquals(1, combatState.kills)
     }
 
     @Test
-    fun gearLevelsDirectlyScaleCombatStatsAndDamageReduction() {
-        val engine = HordeGameEngine(Random(5))
-        val baseState = engine.createInitialState(defaultProfile, 800f, 800f)
+    fun ironVanguardSwingsSmallerHalfCircleInWalkingDirectionOnly() {
+        val engine = HordeGameEngine(Random(4))
+        val baseState = engine.createInitialState(vanguardCharacter, 800f, 800f)
 
-        val gearedProfile = defaultProfile.copy(
-            helmLevel = 2,
-            brustLevel = 2,
-            beineLevel = 2
-        )
-        val gearedState = engine.createInitialState(gearedProfile, 800f, 800f)
+        assertTrue(vanguardCharacter.archetype.attackRadius < rangerCharacter.archetype.attackRadius)
 
-        assertTrue(gearedState.player.attackDamage > baseState.player.attackDamage)
-        assertTrue(gearedState.player.attackCooldownSec < baseState.player.attackCooldownSec)
-        assertTrue(gearedState.player.maxHp > baseState.player.maxHp)
-        assertTrue(gearedState.player.damageReduction > baseState.player.damageReduction)
-        assertTrue(gearedState.player.moveSpeed > baseState.player.moveSpeed)
-
-        // Brust-Schadensreduktion verringert erlittenen Kontaktschaden.
-        val overlappingEnemy = EnemyEntity(
+        val frontEnemy = EnemyEntity(
             id = 1L,
-            position = gearedState.player.position,
-            hp = 200,
-            maxHp = 200,
-            contactDamage = 15
+            position = baseState.player.position + Vec2(75f, 0f),
+            hp = 20,
+            maxHp = 45
         )
-        val afterHit = engine.step(
-            gearedState.copy(
-                player = gearedState.player.copy(attackTimerSec = 5f),
-                enemies = listOf(overlappingEnemy),
-                spawnTimerSec = 10f
-            ),
-            deltaSec = 0.02f,
-            moveInput = Vec2.ZERO
+        val backEnemy = EnemyEntity(
+            id = 2L,
+            position = baseState.player.position + Vec2(-75f, 0f),
+            hp = 20,
+            maxHp = 45
         )
-        val takenDamage = gearedState.player.maxHp - afterHit.player.hp
-        assertEquals(15 - gearedState.player.damageReduction, takenDamage)
+
+        val state = baseState.copy(
+            player = baseState.player.copy(facing = Vec2(1f, 0f)),
+            enemies = listOf(frontEnemy, backEnemy),
+            spawnTimerSec = 99f
+        )
+
+        val afterSwing = engine.step(state, deltaSec = 0.02f, moveInput = Vec2.ZERO)
+
+        assertTrue(afterSwing.attackEffect is AttackEffect.HalfCircleSwing)
+        assertEquals(1, afterSwing.kills)
+        assertEquals(listOf(2L), afterSwing.enemies.map { it.id })
+    }
+
+    @Test
+    fun voltStrikerAutoTargetsNearestEnemyWithBroadStraightPunch() {
+        val engine = HordeGameEngine(Random(6))
+        val baseState = engine.createInitialState(strikerCharacter, 800f, 800f)
+
+        assertEquals(11, baseState.player.attackDamage)
+
+        val nearestLeft = EnemyEntity(
+            id = 1L,
+            position = baseState.player.position + Vec2(-70f, 0f),
+            hp = 11,
+            maxHp = 45
+        )
+        val linedUpBehind = EnemyEntity(
+            id = 2L,
+            position = baseState.player.position + Vec2(-120f, 15f),
+            hp = 11,
+            maxHp = 45
+        )
+        val offAxisRight = EnemyEntity(
+            id = 3L,
+            position = baseState.player.position + Vec2(110f, 0f),
+            hp = 11,
+            maxHp = 45
+        )
+
+        val state = baseState.copy(
+            player = baseState.player.copy(facing = Vec2(0f, -1f)),
+            enemies = listOf(nearestLeft, linedUpBehind, offAxisRight),
+            spawnTimerSec = 99f
+        )
+
+        val afterPunch = engine.step(state, deltaSec = 0.02f, moveInput = Vec2.ZERO)
+
+        assertTrue(afterPunch.attackEffect is AttackEffect.StraightLinePunch)
+        assertTrue(afterPunch.player.facing.x < -0.9f)
+        assertEquals(2, afterPunch.kills)
+        assertEquals(listOf(3L), afterPunch.enemies.map { it.id })
     }
 
     @Test
     fun enemyContactReducesHpAndTriggersGameOverAtZero() {
         val engine = HordeGameEngine(Random(3))
         val baseState = engine.createInitialState(
-            profile = defaultProfile,
+            character = rangerCharacter,
             arenaWidth = 800f,
             arenaHeight = 800f
         )
@@ -174,30 +242,12 @@ class HordeGameEngineTest {
     }
 
     @Test
-    fun threeCharacterArchetypesHaveDistinctStatsAndPlayThroughFullLoop() {
+    fun pureRoguelikeRunPlaysThroughFullLoopToGameOver() {
         val engine = HordeGameEngine(Random(123))
 
-        val rangerProfile = CharacterProfile("cyber_ranger", "Cyber Ranger")
-        val vanguardProfile = CharacterProfile("iron_vanguard", "Iron Vanguard")
-        val strikerProfile = CharacterProfile("volt_striker", "Volt Striker")
-
-        val rangerState = engine.createInitialState(rangerProfile, 600f, 800f)
-        val vanguardState = engine.createInitialState(vanguardProfile, 600f, 800f)
-        val strikerState = engine.createInitialState(strikerProfile, 600f, 800f)
-
-        assertTrue(vanguardState.player.maxHp > rangerState.player.maxHp)
-        assertTrue(strikerState.player.moveSpeed > rangerState.player.moveSpeed)
-        assertTrue(strikerState.player.attackCooldownSec < vanguardState.player.attackCooldownSec)
-
-        // Simuliere einen vollständigen Spielablauf über mehrere Sekunden mit Bewegung & Kampf.
-        var state = rangerState
-        var profile = rangerProfile
+        var state = engine.createInitialState(strikerCharacter, 600f, 800f)
         var ticks = 0
-        while (!state.isGameOver && ticks < 2_000) {
-            if (state.pendingLevelUp) {
-                profile = profile.withUpgradedSlot(EquipmentSlot.HELM).copy(level = state.currentLevel)
-                state = engine.applyProfileUpgrade(state, profile)
-            }
+        while (!state.isGameOver && ticks < 2_500) {
             val input = if (ticks % 40 < 20) Vec2(0.7f, 0.2f) else Vec2(-0.7f, -0.2f)
             state = engine.step(state, deltaSec = 0.03f, moveInput = input)
             ticks++
@@ -206,5 +256,75 @@ class HordeGameEngineTest {
         assertTrue(state.elapsedSec > 0f)
         assertTrue(state.kills > 0)
         assertTrue(state.score > 0)
+    }
+
+    @Test
+    fun bruteHasMoreHpAndLowerSpeedThanStandardEnemy() {
+        val engine = HordeGameEngine(Random(10))
+        val standard = engine.createEnemy(1L, EnemyType.STANDARD, Vec2(100f, 100f))
+        val brute = engine.createEnemy(2L, EnemyType.BRUTE, Vec2(100f, 100f))
+
+        assertTrue(brute.maxHp > standard.maxHp)
+        assertTrue(brute.moveSpeed < standard.moveSpeed)
+        assertTrue(brute.radius > standard.radius)
+    }
+
+    @Test
+    fun dasherIsFasterAndDashesFurtherThanRangerRange() {
+        val engine = HordeGameEngine(Random(11))
+        val rangerRange = CharacterArchetype.CYBER_RANGER.attackRadius
+        val standard = engine.createEnemy(1L, EnemyType.STANDARD, Vec2(100f, 100f))
+
+        val baseState = engine.createInitialState(rangerCharacter, arenaWidth = 1000f, arenaHeight = 1000f)
+        val dasherStart = baseState.player.position + Vec2(240f, 0f)
+        val dasher = engine.createEnemy(2L, EnemyType.DASHER, dasherStart).copy(dashCooldownSec = 0f)
+
+        assertTrue(dasher.moveSpeed > standard.moveSpeed)
+        assertTrue(HordeGameEngine.DASHER_TRIGGER_RANGE > rangerRange)
+        assertTrue(HordeGameEngine.DASHER_DASH_DISTANCE > rangerRange)
+
+        var state = baseState.copy(
+            player = baseState.player.copy(attackTimerSec = 99f, hp = 500, maxHp = 500),
+            enemies = listOf(dasher),
+            spawnTimerSec = 99f
+        )
+
+        state = engine.step(state, deltaSec = 0.02f, moveInput = Vec2.ZERO)
+        assertEquals(DashPhase.TELEGRAPHING, state.enemies.single().dashPhase)
+
+        repeat(15) {
+            state = engine.step(state, deltaSec = 0.04f, moveInput = Vec2.ZERO)
+        }
+        assertEquals(DashPhase.DASHING, state.enemies.single().dashPhase)
+
+        repeat(15) {
+            state = engine.step(state, deltaSec = 0.04f, moveInput = Vec2.ZERO)
+        }
+        val finishedDasher = state.enemies.single()
+        val traveledDistance = dasherStart.distanceTo(finishedDasher.position)
+        assertEquals(DashPhase.CHASING, finishedDasher.dashPhase)
+        assertTrue(
+            "Expected dash travel distance ($traveledDistance) > Ranger range ($rangerRange)",
+            traveledDistance > rangerRange
+        )
+    }
+
+    @Test
+    fun edgeSpawningProducesAllThreeEnemyTypes() {
+        val engine = HordeGameEngine(Random(99))
+        val initial = engine.createInitialState(rangerCharacter, arenaWidth = 800f, arenaHeight = 800f)
+        var state = initial.copy(
+            player = initial.player.copy(hp = 9999, maxHp = 9999, attackTimerSec = 999f)
+        )
+
+        val seenTypes = mutableSetOf<EnemyType>()
+        repeat(400) {
+            state = engine.step(state, deltaSec = 0.05f, moveInput = Vec2.ZERO)
+            state.enemies.forEach { seenTypes.add(it.type) }
+        }
+
+        assertTrue(seenTypes.contains(EnemyType.STANDARD))
+        assertTrue(seenTypes.contains(EnemyType.BRUTE))
+        assertTrue(seenTypes.contains(EnemyType.DASHER))
     }
 }
