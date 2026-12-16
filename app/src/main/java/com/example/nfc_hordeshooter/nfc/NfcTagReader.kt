@@ -7,63 +7,72 @@ import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.tech.Ndef
+import android.nfc.tech.NdefFormatable
 import android.os.Build
+import android.os.Parcelable
+import com.example.nfc_hordeshooter.data.TagCharacter
 import java.io.IOException
 import java.nio.charset.Charset
-
-/**
- * Herkunft der ausgelesenen `characterId`.
- */
-enum class CharacterIdSource {
-    /** Aus einem NDEF-Text-Record auf dem Tag gelesen. */
-    NDEF_TEXT,
-
-    /** Aus der eindeutigen Hardware-UID des NFC-Tags abgeleitet (Fallback). */
-    TAG_ID
-}
 
 /**
  * Ergebnis eines NFC-Lesevorgangs.
  */
 sealed interface NfcReadResult {
-    /**
-     * Tag wurde erfolgreich ausgelesen und eine eindeutige [characterId] ermittelt.
-     */
-    data class Success(
-        val characterId: String,
-        val source: CharacterIdSource,
-        val tagUidHex: String?
-    ) : NfcReadResult
+    /** Ein gültiger [TagCharacter] wurde aus den NDEF-Daten gelesen. */
+    data class Success(val character: TagCharacter) : NfcReadResult
 
-    /**
-     * Tag konnte nicht in eine gültige characterId überführt werden.
-     */
-    data class Error(val message: String) : NfcReadResult
+    /** Der Tag ist leer oder noch nicht für das Spiel beschrieben und kann im Creator provisioniert werden. */
+    data class BlankOrUnconfiguredTag(val tagUidHex: String? = null) : NfcReadResult
+
+    /** Der Tag enthält ungültige/beschädigte Daten oder wird nicht unterstützt. */
+    data class InvalidData(val message: String) : NfcReadResult
+
+    /** Der Lesevorgang wurde unterbrochen (z. B. Tag zu schnell weggezogen). */
+    data class ReadInterrupted(val message: String) : NfcReadResult
 }
 
 /**
- * Kapselt das Auslesen von NFC-Tags und das Extrahieren einer eindeutigen `characterId`.
+ * Liest NFC-Tags aus und dekodiert gespeicherte [TagCharacter]-Daten über [NfcTagCodec].
  *
- * Priorität beim Auslesen:
- * 1. NDEF-Text-Record (RTD_TEXT oder MIME `text/plain`)
- * 2. Hardware-Tag-ID (`tag.id`) als eindeutiger Hex-Fallback im Format `TAG-<HEX>`
- *
- * Enthält Längenbegrenzungen und Steuerzeichen-Filter zum Schutz vor manipulierten Tags/Intents.
+ * Unterscheidet explizit zwischen:
+ * - [NfcReadResult.Success]: Gültiger Charakter auf dem Tag gefunden
+ * - [NfcReadResult.BlankOrUnconfiguredTag]: Leerer / unkonfigurierter Tag (direkter Einstieg in Creator)
+ * - [NfcReadResult.InvalidData]: Ungültiges Format oder nicht unterstützter Tag
+ * - [NfcReadResult.ReadInterrupted]: Lesevorgang unterbrochen
  */
 class NfcTagReader {
+
+    private sealed interface NdefReadOutcome {
+        data class Texts(val values: List<String>, val isWritable: Boolean) : NdefReadOutcome
+        data object Blank : NdefReadOutcome
+        data class Invalid(val message: String) : NdefReadOutcome
+        data class Interrupted(val message: String) : NdefReadOutcome
+    }
 
     /**
      * Liest ein [Tag]-Objekt (z. B. aus `NfcAdapter.ReaderCallback`) synchron aus.
      * Sollte außerhalb des UI-Threads aufgerufen werden, da `ndef.connect()` I/O ausführt.
      */
     fun readTag(tag: Tag): NfcReadResult {
-        val ndefTexts = readNdefTextsFromTag(tag)
-        return resolveCharacterId(ndefTexts = ndefTexts, tagIdBytes = tag.id)
-            ?: NfcReadResult.Error("NFC-Tag enthält weder NDEF-Text noch eine gültige Tag-ID.")
+        val tagUidHex = formatTagId(tag.id)
+        return when (val outcome = readNdefFromTag(tag)) {
+            is NdefReadOutcome.Texts -> {
+                decodeFirstCharacter(
+                    ndefTexts = outcome.values,
+                    tagUidHex = tagUidHex,
+                    isWritable = outcome.isWritable
+                )
+            }
+
+            NdefReadOutcome.Blank -> NfcReadResult.BlankOrUnconfiguredTag(tagUidHex)
+            is NdefReadOutcome.Invalid -> NfcReadResult.InvalidData(outcome.message)
+            is NdefReadOutcome.Interrupted -> NfcReadResult.ReadInterrupted(outcome.message)
+        }
     }
 
     /**
-     * Liest NFC-Daten aus einem eingehenden [Intent] (`onCreate` oder `onNewIntent`).
+     * Liest NFC-Daten aus einem eingehenden [Intent] (`onCreate` oder `onNewIntent`)
+     * ohne blockierende Tag-I/O auf dem UI-Thread.
      * Gibt `null` zurück, wenn der Intent keine NFC-Tag-Aktion enthält.
      */
     fun readIntent(intent: Intent?): NfcReadResult? {
@@ -72,56 +81,50 @@ class NfcTagReader {
         }
 
         val ndefMessages = extractNdefMessages(intent)
-        val ndefTexts = ndefMessages.flatMap(::extractTextsFromMessage)
+        val ndefTextsFromIntent = ndefMessages.flatMap(::extractTextsFromMessage)
         val tag = extractTag(intent)
+        val tagUidHex = formatTagId(tag?.id)
+        val ndef = tag?.let { Ndef.get(it) }
+        val isWritable = ndef?.isWritable ?: true
 
-        val resolvedFromIntent = resolveCharacterId(
+        val ndefTexts = if (ndefTextsFromIntent.isNotEmpty()) {
+            ndefTextsFromIntent
+        } else {
+            ndef?.cachedNdefMessage?.let(::extractTextsFromMessage).orEmpty()
+        }
+
+        return decodeFirstCharacter(
             ndefTexts = ndefTexts,
-            tagIdBytes = tag?.id
+            tagUidHex = tagUidHex,
+            isWritable = isWritable
         )
-        if (resolvedFromIntent != null && ndefTexts.isNotEmpty()) {
-            return resolvedFromIntent
-        }
-
-        if (tag != null) {
-            return readTag(tag)
-        }
-
-        return resolvedFromIntent
-            ?: NfcReadResult.Error("NFC-Intent erkannt, aber keine Tag-Daten gefunden.")
     }
 
-    /**
-     * Ermittelt die `characterId` aus bereits geparsten NDEF-Texten oder der rohen Tag-ID.
-     */
-    internal fun resolveCharacterId(
+    internal fun decodeFirstCharacter(
         ndefTexts: List<String>,
-        tagIdBytes: ByteArray?
-    ): NfcReadResult.Success? {
-        val tagUidHex = formatTagId(tagIdBytes)
+        tagUidHex: String?,
+        isWritable: Boolean
+    ): NfcReadResult {
+        if (ndefTexts.isEmpty()) {
+            return NfcReadResult.BlankOrUnconfiguredTag(tagUidHex)
+        }
 
-        val characterFromNdef = ndefTexts
+        val decoded = ndefTexts
             .asSequence()
-            .mapNotNull(::normalizeCharacterIdFromText)
+            .mapNotNull { text ->
+                NfcTagCodec.decode(
+                    rawText = text,
+                    tagUidHex = tagUidHex,
+                    isWritable = isWritable
+                )
+            }
             .firstOrNull()
 
-        if (characterFromNdef != null) {
-            return NfcReadResult.Success(
-                characterId = characterFromNdef,
-                source = CharacterIdSource.NDEF_TEXT,
-                tagUidHex = tagUidHex
-            )
+        return if (decoded != null) {
+            NfcReadResult.Success(decoded)
+        } else {
+            NfcReadResult.InvalidData("NFC-Tag enthält kein gültiges Charakterformat.")
         }
-
-        if (tagUidHex != null) {
-            return NfcReadResult.Success(
-                characterId = "TAG-$tagUidHex",
-                source = CharacterIdSource.TAG_ID,
-                tagUidHex = tagUidHex
-            )
-        }
-
-        return null
     }
 
     /**
@@ -146,59 +149,32 @@ class NfcTagReader {
         ).trim().takeIf { it.isNotEmpty() }
     }
 
-    /**
-     * Formatiert die binäre Tag-UID (max. 32 Bytes) als Großbuchstaben-Hex (`04A1B2`).
-     */
-    internal fun formatTagId(idBytes: ByteArray?): String? {
-        if (idBytes == null || idBytes.isEmpty() || idBytes.size > MAX_TAG_UID_BYTES) return null
-        return idBytes.joinToString(separator = "") { byte ->
-            "%02X".format(byte.toInt() and 0xFF)
-        }
-    }
-
-    /**
-     * Normalisiert einen gelesenen NDEF-Text zu einer sicheren, längenbegrenzten `characterId`.
-     * Entfernt Steuerzeichen und begrenzt die Länge auf [MAX_CHARACTER_ID_LENGTH].
-     */
-    internal fun normalizeCharacterIdFromText(rawText: String): String? {
-        val withoutControlChars = rawText
-            .filterNot { ch -> ch.isISOControl() }
-            .trim()
-        if (withoutControlChars.isEmpty()) return null
-
-        val prefixes = listOf("characterId:", "characterId=", "character:", "id:")
-        var candidate = withoutControlChars
-        for (prefix in prefixes) {
-            if (withoutControlChars.startsWith(prefix, ignoreCase = true)) {
-                candidate = withoutControlChars.substring(prefix.length).trim()
-                break
+    private fun readNdefFromTag(tag: Tag): NdefReadOutcome {
+        val ndef = Ndef.get(tag)
+        if (ndef == null) {
+            return if (NdefFormatable.get(tag) != null) {
+                NdefReadOutcome.Blank
+            } else {
+                NdefReadOutcome.Invalid("Tag unterstützt kein NDEF.")
             }
         }
 
-        return candidate
-            .take(MAX_CHARACTER_ID_LENGTH)
-            .trim()
-            .takeIf { it.isNotEmpty() }
-    }
-
-    private fun readNdefTextsFromTag(tag: Tag): List<String> {
-        val ndef = Ndef.get(tag) ?: return emptyList()
-
-        ndef.cachedNdefMessage?.let { cached ->
-            val texts = extractTextsFromMessage(cached)
-            if (texts.isNotEmpty()) return texts
-        }
-
+        val isWritable = ndef.isWritable
         return try {
             ndef.connect()
-            val message = ndef.ndefMessage ?: return emptyList()
-            extractTextsFromMessage(message)
+            val message = ndef.ndefMessage ?: return NdefReadOutcome.Blank
+            val texts = extractTextsFromMessage(message)
+            if (texts.isEmpty()) {
+                NdefReadOutcome.Blank
+            } else {
+                NdefReadOutcome.Texts(values = texts, isWritable = isWritable)
+            }
         } catch (_: IOException) {
-            emptyList()
+            NdefReadOutcome.Interrupted("NFC-Tag zu schnell weggezogen – bitte kurz ruhig halten.")
         } catch (_: FormatException) {
-            emptyList()
+            NdefReadOutcome.Invalid("NFC-Tag ist fehlerhaft formatiert.")
         } catch (_: SecurityException) {
-            emptyList()
+            NdefReadOutcome.Interrupted("NFC-Zugriff wurde unterbrochen.")
         } finally {
             try {
                 ndef.close()
@@ -208,7 +184,41 @@ class NfcTagReader {
         }
     }
 
-    private fun extractTextsFromMessage(message: NdefMessage): List<String> {
+    @Suppress("DEPRECATION")
+    private fun isNfcAction(action: String?): Boolean {
+        return action == NfcAdapter.ACTION_NDEF_DISCOVERED ||
+            action == NfcAdapter.ACTION_TECH_DISCOVERED ||
+            action == NfcAdapter.ACTION_TAG_DISCOVERED
+    }
+
+    private fun extractTag(intent: Intent): Tag? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG, Tag::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG)
+        }
+    }
+
+    private fun extractNdefMessages(intent: Intent): List<NdefMessage> {
+        val rawMessages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayExtra(
+                NfcAdapter.EXTRA_NDEF_MESSAGES,
+                Parcelable::class.java
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES)
+        } ?: return emptyList()
+
+        return rawMessages
+            .asSequence()
+            .take(MAX_NDEF_MESSAGES)
+            .filterIsInstance<NdefMessage>()
+            .toList()
+    }
+
+    internal fun extractTextsFromMessage(message: NdefMessage): List<String> {
         return message.records
             .asSequence()
             .take(MAX_NDEF_RECORDS)
@@ -235,45 +245,20 @@ class NfcTagReader {
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun isNfcAction(action: String?): Boolean {
-        return action == NfcAdapter.ACTION_NDEF_DISCOVERED ||
-            action == NfcAdapter.ACTION_TECH_DISCOVERED ||
-            action == NfcAdapter.ACTION_TAG_DISCOVERED
-    }
-
-    private fun extractTag(intent: Intent): Tag? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG, Tag::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(NfcAdapter.EXTRA_TAG)
-        }
-    }
-
-    private fun extractNdefMessages(intent: Intent): List<NdefMessage> {
-        val rawMessages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableArrayExtra(
-                NfcAdapter.EXTRA_NDEF_MESSAGES,
-                NdefMessage::class.java
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES)
-        } ?: return emptyList()
-
-        return rawMessages
-            .asSequence()
-            .take(MAX_NDEF_MESSAGES)
-            .filterIsInstance<NdefMessage>()
-            .toList()
-    }
-
     companion object {
-        internal const val MAX_CHARACTER_ID_LENGTH = 64
         internal const val MAX_NDEF_PAYLOAD_BYTES = 1024
         private const val MAX_TAG_UID_BYTES = 32
         private const val MAX_NDEF_RECORDS = 16
         private const val MAX_NDEF_MESSAGES = 8
+
+        /**
+         * Formatiert die binäre Tag-UID (max. 32 Bytes) als Großbuchstaben-Hex (`04A1B2`).
+         */
+        fun formatTagId(idBytes: ByteArray?): String? {
+            if (idBytes == null || idBytes.isEmpty() || idBytes.size > MAX_TAG_UID_BYTES) return null
+            return idBytes.joinToString(separator = "") { byte ->
+                "%02X".format(byte.toInt() and 0xFF)
+            }
+        }
     }
 }

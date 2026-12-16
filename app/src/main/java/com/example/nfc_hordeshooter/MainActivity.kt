@@ -12,48 +12,88 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.example.nfc_hordeshooter.data.CharacterProfile
-import com.example.nfc_hordeshooter.data.EquipmentSlot
-import com.example.nfc_hordeshooter.data.LocalCharacterRepository
-import com.example.nfc_hordeshooter.data.UpgradeResult
-import com.example.nfc_hordeshooter.nfc.CharacterIdSource
+import com.example.nfc_hordeshooter.data.CharacterArchetype
+import com.example.nfc_hordeshooter.data.TagCharacter
 import com.example.nfc_hordeshooter.nfc.NfcReadResult
 import com.example.nfc_hordeshooter.nfc.NfcTagReader
+import com.example.nfc_hordeshooter.nfc.NfcTagWriter
+import com.example.nfc_hordeshooter.nfc.NfcWriteResult
 import com.example.nfc_hordeshooter.ui.screens.GameScreen
 import com.example.nfc_hordeshooter.ui.screens.ScanScreen
+import com.example.nfc_hordeshooter.ui.state.CharacterCreatorState
 import com.example.nfc_hordeshooter.ui.state.NfcScanStatus
 import com.example.nfc_hordeshooter.ui.state.ScanUiState
+import com.example.nfc_hordeshooter.ui.state.ScannerMode
 import com.example.nfc_hordeshooter.ui.theme.NfcHordeshooterTheme
 
 /**
- * Einstiegs-Activity für das NFC-Demo-Spiel.
+ * Einstiegs-Activity für den tag-gestützten NFC-Hordeshooter.
  *
- * Verantwortlich für:
- * - Stabilen Lebenszyklus des [NfcAdapter] (Reader-Mode auf dem Scanner, Deaktivierung im Spiel/Hintergrund)
- * - Einmalige Verarbeitung eingehender NFC-Intents ohne Replay nach Konfigurationsänderungen
- * - Laden/Anlegen und Aktualisieren von [CharacterProfile]-Daten über [LocalCharacterRepository]
- * - Sicheres Umschalten zwischen [ScanScreen] und [GameScreen] inkl. System-Zurück-Navigation
+ * Routet den `NfcAdapter.ReaderCallback` abhängig vom Zustand:
+ * - Scanner (`SCAN`): Liest Tags über [NfcTagReader]
+ * - Character Creator (`CREATE`): Beschreibt leere/überschreibbare Tags über [NfcTagWriter]
+ * - Aktiver Run: Reader-Mode pausiert
+ * - Game Over mit neuem Highscore: Reader-Mode aktiv zum Speichern auf dem passenden Tag
  */
 class MainActivity : ComponentActivity() {
 
+    private sealed interface ReaderRoute {
+        data object Scan : ReaderRoute
+        data class Create(val character: TagCharacter, val allowOverwrite: Boolean) : ReaderRoute
+        data class UpdateHighscore(val character: TagCharacter, val expectedTagUidHex: String?) : ReaderRoute
+        data object Disabled : ReaderRoute
+    }
+
     private var nfcAdapter: NfcAdapter? = null
     private val nfcTagReader = NfcTagReader()
-    private val characterRepository by lazy { LocalCharacterRepository(applicationContext) }
+    private val nfcTagWriter = NfcTagWriter(nfcTagReader)
 
     private var scanUiState by mutableStateOf(ScanUiState())
-    private var activeProfile by mutableStateOf<CharacterProfile?>(null)
-    private var gameFeedbackMessage by mutableStateOf<String?>(null)
+    private var activeCharacter by mutableStateOf<TagCharacter?>(null)
+    private var pendingHighscoreSave by mutableStateOf(false)
+    private var highscoreSaveStatus by mutableStateOf<String?>(null)
 
-    /**
-     * Wird im NFC-Reader-Modus auf einem Hintergrund-Thread aufgerufen,
-     * sobald ein NFC-Tag erkannt wird.
-     */
+    @Volatile
+    private var currentReaderRoute: ReaderRoute = ReaderRoute.Scan
+
     private val readerCallback = NfcAdapter.ReaderCallback { tag ->
-        val result = nfcTagReader.readTag(tag)
-        runOnUiThread {
-            if (!isFinishing && !isDestroyed && activeProfile == null) {
-                applyReadResult(result)
+        when (val route = currentReaderRoute) {
+            ReaderRoute.Scan -> {
+                val result = nfcTagReader.readTag(tag)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && currentReaderRoute == ReaderRoute.Scan) {
+                        applyReadResult(result)
+                    }
+                }
             }
+
+            is ReaderRoute.Create -> {
+                val result = nfcTagWriter.writeNewCharacter(
+                    tag = tag,
+                    character = route.character,
+                    allowOverwrite = route.allowOverwrite
+                )
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && scanUiState.mode == ScannerMode.CREATE) {
+                        applyCreateWriteResult(result)
+                    }
+                }
+            }
+
+            is ReaderRoute.UpdateHighscore -> {
+                val result = nfcTagWriter.updateHighscore(
+                    tag = tag,
+                    character = route.character,
+                    expectedTagUidHex = route.expectedTagUidHex
+                )
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && activeCharacter != null) {
+                        applyHighscoreWriteResult(result)
+                    }
+                }
+            }
+
+            ReaderRoute.Disabled -> Unit
         }
     }
 
@@ -64,68 +104,48 @@ class MainActivity : ComponentActivity() {
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
         restoreState(savedInstanceState)
 
-        // Nur beim initialen Start auswerten, damit beim Drehen kein alter Launch-Intent erneut greift.
         if (savedInstanceState == null) {
-            handleNfcIntent(intent)
+            handleNfcIntent(intent, enableReaderAfterward = false)
         }
+        currentReaderRoute = computeDesiredReaderRoute()
 
         setContent {
             NfcHordeshooterTheme {
-                val currentGameProfile = activeProfile
-                BackHandler(enabled = currentGameProfile != null) {
-                    returnToScanner()
+                val currentActive = activeCharacter
+                BackHandler(enabled = currentActive != null || scanUiState.mode == ScannerMode.CREATE) {
+                    if (currentActive != null) {
+                        returnToScanner()
+                    } else if (scanUiState.mode == ScannerMode.CREATE) {
+                        closeCreator()
+                    }
                 }
 
-                if (currentGameProfile == null) {
+                if (currentActive == null) {
                     ScanScreen(
                         uiState = scanUiState,
-                        onStartGame = { characterId ->
-                            startGameWithCharacter(characterId)
-                        },
-                        onOpenNfcSettings = ::openNfcSettings,
-                        onSelectDemoCharacter = { demoCharacterId ->
-                            val isFirstScan = characterRepository.loadProfile(demoCharacterId) == null
-                            val profile = characterRepository.getOrCreateOnFirstScan(demoCharacterId)
-                            scanUiState = scanUiState.copy(
-                                characterId = demoCharacterId,
-                                idSource = null,
-                                characterProfile = profile,
-                                isNewCharacter = isFirstScan
-                            )
-                        }
+                        onStartGame = ::startGameWithCharacter,
+                        onOpenCreator = ::openCreator,
+                        onCloseCreator = ::closeCreator,
+                        onSelectCreatorArchetype = ::selectCreatorArchetype,
+                        onCreatorNameChanged = ::updateCreatorName,
+                        onConfirmOverwrite = ::confirmCreatorOverwrite,
+                        onCancelOverwrite = ::cancelCreatorOverwrite,
+                        onOpenNfcSettings = ::openNfcSettings
                     )
                 } else {
                     GameScreen(
-                        profile = currentGameProfile,
-                        upgradeCostProvider = { slot ->
-                            characterRepository.calculateUpgradeCost(currentGameProfile.levelFor(slot))
+                        character = currentActive,
+                        pendingHighscoreSave = pendingHighscoreSave,
+                        highscoreSaveStatus = highscoreSaveStatus,
+                        onRunEnded = { runScore ->
+                            handleRunEnded(currentActive, runScore)
                         },
-                        onSelectLevelUpUpgrade = { reachedLevel, slot ->
-                            val updated = characterRepository.applyLevelUpUpgrade(
-                                characterId = currentGameProfile.characterId,
-                                reachedLevel = reachedLevel,
-                                slot = slot
-                            )
-                            activeProfile = updated
-                            scanUiState = scanUiState.copy(characterProfile = updated)
-                            updated
+                        onRestartRun = {
+                            pendingHighscoreSave = false
+                            highscoreSaveStatus = null
+                            syncReaderRouteAndMode()
                         },
-                        onRunEnded = { score, earnedCoins, reachedLevel ->
-                            val updated = characterRepository.updateAfterRun(
-                                characterId = currentGameProfile.characterId,
-                                runScore = score,
-                                earnedCoins = earnedCoins,
-                                reachedLevel = reachedLevel
-                            )
-                            activeProfile = updated
-                            scanUiState = scanUiState.copy(characterProfile = updated)
-                            gameFeedbackMessage = "Run gespeichert · Highscore: ${updated.highscore}"
-                        },
-                        onUpgradeEquipment = { slot ->
-                            handleUpgrade(currentGameProfile.characterId, slot)
-                        },
-                        onBackToScanner = ::returnToScanner,
-                        feedbackMessage = gameFeedbackMessage
+                        onBackToScanner = ::returnToScanner
                     )
                 }
             }
@@ -135,9 +155,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshNfcAvailability()
-        if (activeProfile == null) {
-            enableNfcReaderMode()
-        }
+        syncReaderRouteAndMode()
     }
 
     override fun onPause() {
@@ -148,64 +166,181 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNfcIntent(intent)
+        handleNfcIntent(intent, enableReaderAfterward = true)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString(KEY_CHARACTER_ID, scanUiState.characterId)
-        outState.putString(KEY_ID_SOURCE, scanUiState.idSource?.name)
-        outState.putBoolean(KEY_IS_NEW_CHARACTER, scanUiState.isNewCharacter)
-        outState.putString(KEY_ACTIVE_CHARACTER_ID, activeProfile?.characterId)
-    }
-
-    private fun startGameWithCharacter(characterId: String) {
-        val loaded = characterRepository.getOrCreateOnFirstScan(characterId)
-        activeProfile = loaded
-        gameFeedbackMessage = null
-        // Während des Spiels Reader-Mode pausieren, damit zufälliger Tag-Kontakt den Run nicht stört.
-        disableNfcReaderMode()
-    }
-
-    private fun returnToScanner() {
-        activeProfile = null
-        gameFeedbackMessage = null
-        val refreshed = scanUiState.characterId?.let(characterRepository::loadProfile)
-        scanUiState = scanUiState.copy(
-            characterProfile = refreshed,
-            isNewCharacter = false
-        )
-        refreshNfcAvailability()
-        enableNfcReaderMode()
+        outState.putString(KEY_SCAN_MODE, scanUiState.mode.name)
+        outState.putString(KEY_CREATOR_ARCHETYPE, scanUiState.creatorState.selectedArchetype.name)
+        outState.putString(KEY_CREATOR_NAME, scanUiState.creatorState.characterName)
+        saveTagCharacter(outState, PREFIX_SCANNED, scanUiState.scannedCharacter)
+        saveTagCharacter(outState, PREFIX_ACTIVE, activeCharacter)
+        outState.putBoolean(KEY_PENDING_HIGHSCORE_SAVE, pendingHighscoreSave)
+        outState.putString(KEY_HIGHSCORE_SAVE_STATUS, highscoreSaveStatus)
     }
 
     private fun restoreState(savedInstanceState: Bundle?) {
         if (savedInstanceState == null) return
 
-        val savedCharacterId = savedInstanceState.getString(KEY_CHARACTER_ID)
-        val savedSource = savedInstanceState.getString(KEY_ID_SOURCE)
-            ?.let { name -> CharacterIdSource.entries.firstOrNull { it.name == name } }
-        val savedIsNew = savedInstanceState.getBoolean(KEY_IS_NEW_CHARACTER, false)
-        val savedActiveCharacterId = savedInstanceState.getString(KEY_ACTIVE_CHARACTER_ID)
+        val restoredMode = savedInstanceState.getString(KEY_SCAN_MODE)
+            ?.let { name -> ScannerMode.entries.firstOrNull { it.name == name } }
+            ?: ScannerMode.SCAN
 
-        if (!savedCharacterId.isNullOrBlank()) {
-            val loadedProfile = characterRepository.loadProfile(savedCharacterId)
-            scanUiState = ScanUiState(
-                scanStatus = if (loadedProfile != null) {
-                    NfcScanStatus.TAG_SCANNED
-                } else {
-                    NfcScanStatus.WAITING_FOR_TAG
-                },
-                characterId = savedCharacterId,
-                idSource = savedSource,
-                characterProfile = loadedProfile,
-                isNewCharacter = savedIsNew
+        val restoredArchetype = savedInstanceState.getString(KEY_CREATOR_ARCHETYPE)
+            ?.let { name -> CharacterArchetype.entries.firstOrNull { it.name == name } }
+            ?: CharacterArchetype.CYBER_RANGER
+        val restoredCreatorName = savedInstanceState.getString(KEY_CREATOR_NAME).orEmpty()
+
+        val restoredScanned = restoreTagCharacter(savedInstanceState, PREFIX_SCANNED)
+        activeCharacter = restoreTagCharacter(savedInstanceState, PREFIX_ACTIVE)
+        pendingHighscoreSave = savedInstanceState.getBoolean(KEY_PENDING_HIGHSCORE_SAVE, false)
+        highscoreSaveStatus = savedInstanceState.getString(KEY_HIGHSCORE_SAVE_STATUS)
+
+        scanUiState = ScanUiState(
+            mode = restoredMode,
+            scanStatus = if (restoredScanned != null) {
+                NfcScanStatus.TAG_SCANNED
+            } else {
+                NfcScanStatus.WAITING_FOR_TAG
+            },
+            scannedCharacter = restoredScanned,
+            creatorState = CharacterCreatorState(
+                selectedArchetype = restoredArchetype,
+                characterName = restoredCreatorName
             )
-        }
+        )
+    }
 
-        if (!savedActiveCharacterId.isNullOrBlank()) {
-            activeProfile = characterRepository.loadProfile(savedActiveCharacterId)
+    private fun saveTagCharacter(outState: Bundle, prefix: String, character: TagCharacter?) {
+        outState.putBoolean("${prefix}_present", character != null)
+        if (character == null) return
+        outState.putString("${prefix}_uid", character.tagUidHex)
+        outState.putString("${prefix}_archetype", character.archetype.name)
+        outState.putString("${prefix}_name", character.name)
+        outState.putInt("${prefix}_highscore", character.highscore)
+        outState.putBoolean("${prefix}_writable", character.isWritable)
+    }
+
+    private fun restoreTagCharacter(savedInstanceState: Bundle, prefix: String): TagCharacter? {
+        if (!savedInstanceState.getBoolean("${prefix}_present", false)) return null
+        val archetype = savedInstanceState.getString("${prefix}_archetype")
+            ?.let { name -> CharacterArchetype.entries.firstOrNull { it.name == name } }
+            ?: return null
+        val name = savedInstanceState.getString("${prefix}_name") ?: archetype.displayName
+        val highscore = savedInstanceState.getInt("${prefix}_highscore", 0).coerceAtLeast(0)
+        val uid = savedInstanceState.getString("${prefix}_uid")
+        val isWritable = savedInstanceState.getBoolean("${prefix}_writable", true)
+        return TagCharacter(
+            tagUidHex = uid,
+            archetype = archetype,
+            name = name,
+            highscore = highscore,
+            isWritable = isWritable
+        )
+    }
+
+    private fun startGameWithCharacter(character: TagCharacter) {
+        activeCharacter = character
+        pendingHighscoreSave = false
+        highscoreSaveStatus = null
+        syncReaderRouteAndMode()
+    }
+
+    private fun handleRunEnded(current: TagCharacter, runScore: Int) {
+        if (runScore > current.highscore) {
+            val updated = current.copy(highscore = runScore)
+            activeCharacter = updated
+            scanUiState = scanUiState.copy(scannedCharacter = updated)
+
+            if (updated.isWritable) {
+                pendingHighscoreSave = true
+                highscoreSaveStatus = null
+            } else {
+                pendingHighscoreSave = false
+                highscoreSaveStatus = "Tag is not writable — highscore could not be saved."
+            }
+        } else {
+            pendingHighscoreSave = false
+            highscoreSaveStatus = null
         }
+        syncReaderRouteAndMode()
+    }
+
+    private fun returnToScanner() {
+        activeCharacter = null
+        pendingHighscoreSave = false
+        highscoreSaveStatus = null
+        refreshNfcAvailability()
+        syncReaderRouteAndMode()
+    }
+
+    private fun openCreator() {
+        scanUiState = scanUiState.copy(
+            mode = ScannerMode.CREATE,
+            creatorState = CharacterCreatorState(
+                selectedArchetype = scanUiState.creatorState.selectedArchetype
+            ),
+            statusDetail = null
+        )
+        syncReaderRouteAndMode()
+    }
+
+    private fun closeCreator() {
+        scanUiState = scanUiState.copy(
+            mode = ScannerMode.SCAN,
+            creatorState = CharacterCreatorState(
+                selectedArchetype = scanUiState.creatorState.selectedArchetype
+            )
+        )
+        refreshNfcAvailability()
+        syncReaderRouteAndMode()
+    }
+
+    private fun selectCreatorArchetype(archetype: CharacterArchetype) {
+        scanUiState = scanUiState.copy(
+            creatorState = scanUiState.creatorState.copy(
+                selectedArchetype = archetype,
+                confirmOverwriteCharacter = null,
+                allowOverwrite = false,
+                writeFeedback = null
+            )
+        )
+        syncReaderRouteAndMode()
+    }
+
+    private fun updateCreatorName(name: String) {
+        scanUiState = scanUiState.copy(
+            creatorState = scanUiState.creatorState.copy(
+                characterName = name,
+                confirmOverwriteCharacter = null,
+                allowOverwrite = false,
+                writeFeedback = null
+            )
+        )
+        syncReaderRouteAndMode()
+    }
+
+    private fun confirmCreatorOverwrite() {
+        scanUiState = scanUiState.copy(
+            creatorState = scanUiState.creatorState.copy(
+                confirmOverwriteCharacter = null,
+                allowOverwrite = true,
+                writeFeedback = null
+            )
+        )
+        syncReaderRouteAndMode()
+    }
+
+    private fun cancelCreatorOverwrite() {
+        scanUiState = scanUiState.copy(
+            creatorState = scanUiState.creatorState.copy(
+                confirmOverwriteCharacter = null,
+                allowOverwrite = false,
+                writeFeedback = "Overwrite canceled."
+            )
+        )
+        syncReaderRouteAndMode()
     }
 
     private fun refreshNfcAvailability() {
@@ -221,15 +356,63 @@ class MainActivity : ComponentActivity() {
                 statusDetail = null
             )
 
-            scanUiState.canStartGame -> scanUiState.copy(
+            scanUiState.scannedCharacter != null -> scanUiState.copy(
                 scanStatus = NfcScanStatus.TAG_SCANNED,
                 statusDetail = null
+            )
+
+            scanUiState.scanStatus == NfcScanStatus.BLANK_TAG_DETECTED -> scanUiState.copy(
+                scanStatus = NfcScanStatus.BLANK_TAG_DETECTED
             )
 
             else -> scanUiState.copy(
                 scanStatus = NfcScanStatus.WAITING_FOR_TAG,
                 statusDetail = null
             )
+        }
+    }
+
+    private fun computeDesiredReaderRoute(): ReaderRoute {
+        val currentActive = activeCharacter
+        if (currentActive != null) {
+            return if (pendingHighscoreSave) {
+                ReaderRoute.UpdateHighscore(
+                    character = currentActive,
+                    expectedTagUidHex = currentActive.tagUidHex
+                )
+            } else {
+                ReaderRoute.Disabled
+            }
+        }
+
+        if (scanUiState.mode == ScannerMode.CREATE) {
+            val creator = scanUiState.creatorState
+            if (!creator.isInputValid || creator.confirmOverwriteCharacter != null) {
+                return ReaderRoute.Disabled
+            }
+            val draft = TagCharacter(
+                tagUidHex = null,
+                archetype = creator.selectedArchetype,
+                name = creator.sanitizedName,
+                highscore = 0,
+                isWritable = true
+            )
+            return ReaderRoute.Create(
+                character = draft,
+                allowOverwrite = creator.allowOverwrite
+            )
+        }
+
+        return ReaderRoute.Scan
+    }
+
+    private fun syncReaderRouteAndMode() {
+        val route = computeDesiredReaderRoute()
+        currentReaderRoute = route
+        if (route == ReaderRoute.Disabled) {
+            disableNfcReaderMode()
+        } else {
+            enableNfcReaderMode()
         }
     }
 
@@ -257,61 +440,139 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleNfcIntent(intent: Intent?) {
+    private fun handleNfcIntent(intent: Intent?, enableReaderAfterward: Boolean) {
         val result = nfcTagReader.readIntent(intent) ?: return
-        if (activeProfile != null) {
-            activeProfile = null
-            gameFeedbackMessage = null
+        if (activeCharacter != null) {
+            activeCharacter = null
+            pendingHighscoreSave = false
+            highscoreSaveStatus = null
         }
+        scanUiState = scanUiState.copy(mode = ScannerMode.SCAN)
         applyReadResult(result)
-        // Verarbeiteten NFC-Intent neutralisieren, um ein erneutes Auslösen zu verhindern.
         setIntent(Intent())
-        enableNfcReaderMode()
+        if (enableReaderAfterward) {
+            syncReaderRouteAndMode()
+        }
     }
 
     private fun applyReadResult(result: NfcReadResult) {
-        when (result) {
-            is NfcReadResult.Success -> {
-                val isFirstScan = characterRepository.loadProfile(result.characterId) == null
-                val profile = characterRepository.getOrCreateOnFirstScan(result.characterId)
-                scanUiState = ScanUiState(
-                    scanStatus = NfcScanStatus.TAG_SCANNED,
-                    characterId = result.characterId,
-                    idSource = result.source,
-                    characterProfile = profile,
-                    isNewCharacter = isFirstScan
-                )
-            }
+        scanUiState = when (result) {
+            is NfcReadResult.Success -> scanUiState.copy(
+                scanStatus = NfcScanStatus.TAG_SCANNED,
+                scannedCharacter = result.character,
+                statusDetail = null
+            )
 
-            is NfcReadResult.Error -> {
-                scanUiState = scanUiState.copy(
-                    scanStatus = NfcScanStatus.SCAN_ERROR,
-                    statusDetail = result.message
-                )
-            }
+            is NfcReadResult.BlankOrUnconfiguredTag -> scanUiState.copy(
+                scanStatus = NfcScanStatus.BLANK_TAG_DETECTED,
+                scannedCharacter = null,
+                statusDetail = null
+            )
+
+            is NfcReadResult.InvalidData -> scanUiState.copy(
+                scanStatus = NfcScanStatus.SCAN_ERROR,
+                scannedCharacter = null,
+                statusDetail = result.message
+            )
+
+            is NfcReadResult.ReadInterrupted -> scanUiState.copy(
+                scanStatus = NfcScanStatus.SCAN_ERROR,
+                statusDetail = result.message
+            )
         }
     }
 
-    private fun handleUpgrade(characterId: String, slot: EquipmentSlot): CharacterProfile? {
-        return when (val result = characterRepository.upgradeEquipment(characterId, slot)) {
-            is UpgradeResult.Success -> {
-                activeProfile = result.profile
-                scanUiState = scanUiState.copy(characterProfile = result.profile)
-                gameFeedbackMessage = "${slot.label} auf Stufe ${result.profile.levelFor(slot)} verbessert."
-                result.profile
+    private fun applyCreateWriteResult(result: NfcWriteResult) {
+        when (result) {
+            is NfcWriteResult.Success -> {
+                scanUiState = ScanUiState(
+                    mode = ScannerMode.SCAN,
+                    scanStatus = NfcScanStatus.TAG_SCANNED,
+                    scannedCharacter = result.character,
+                    creatorState = CharacterCreatorState(
+                        selectedArchetype = result.character.archetype
+                    )
+                )
             }
 
-            is UpgradeResult.InsufficientCoins -> {
-                gameFeedbackMessage =
-                    "Nicht genug Coins (${result.available}/${result.required} benötigt)."
-                null
+            is NfcWriteResult.TagAlreadyHasCharacter -> {
+                scanUiState = scanUiState.copy(
+                    creatorState = scanUiState.creatorState.copy(
+                        confirmOverwriteCharacter = result.existingCharacter,
+                        allowOverwrite = false,
+                        writeFeedback = null
+                    )
+                )
             }
 
-            UpgradeResult.ProfileNotFound -> {
-                gameFeedbackMessage = "Charakterprofil nicht gefunden."
-                null
+            NfcWriteResult.TagReadOnly -> {
+                setCreatorFeedback("Tag is not writable.")
+            }
+
+            is NfcWriteResult.InsufficientCapacity -> {
+                setCreatorFeedback(
+                    "Tag capacity too small (${result.requiredBytes}/${result.maxBytes} bytes)."
+                )
+            }
+
+            NfcWriteResult.UnsupportedTag -> {
+                setCreatorFeedback("Unsupported NFC tag (NDEF or NdefFormatable required).")
+            }
+
+            is NfcWriteResult.WriteInterrupted -> {
+                setCreatorFeedback(result.message)
+            }
+
+            is NfcWriteResult.WrongTag -> {
+                setCreatorFeedback("Wrong NFC tag detected.")
             }
         }
+        syncReaderRouteAndMode()
+    }
+
+    private fun applyHighscoreWriteResult(result: NfcWriteResult) {
+        when (result) {
+            is NfcWriteResult.Success -> {
+                activeCharacter = result.character
+                scanUiState = scanUiState.copy(scannedCharacter = result.character)
+                pendingHighscoreSave = false
+                highscoreSaveStatus = "New highscore (${result.character.highscore}) saved to NFC tag."
+            }
+
+            is NfcWriteResult.WrongTag -> {
+                highscoreSaveStatus = "Wrong NFC tag! Hold '${activeCharacter?.name}' to save."
+            }
+
+            NfcWriteResult.TagReadOnly -> {
+                pendingHighscoreSave = false
+                highscoreSaveStatus = "Tag is not writable."
+            }
+
+            is NfcWriteResult.InsufficientCapacity -> {
+                pendingHighscoreSave = false
+                highscoreSaveStatus = "Tag capacity too small (${result.requiredBytes}/${result.maxBytes} bytes)."
+            }
+
+            NfcWriteResult.UnsupportedTag -> {
+                pendingHighscoreSave = false
+                highscoreSaveStatus = "Unsupported NFC tag."
+            }
+
+            is NfcWriteResult.WriteInterrupted -> {
+                highscoreSaveStatus = result.message
+            }
+
+            is NfcWriteResult.TagAlreadyHasCharacter -> Unit
+        }
+        syncReaderRouteAndMode()
+    }
+
+    private fun setCreatorFeedback(message: String) {
+        scanUiState = scanUiState.copy(
+            creatorState = scanUiState.creatorState.copy(
+                writeFeedback = message
+            )
+        )
     }
 
     private fun openNfcSettings() {
@@ -330,9 +591,12 @@ class MainActivity : ComponentActivity() {
                 NfcAdapter.FLAG_READER_NFC_F or
                 NfcAdapter.FLAG_READER_NFC_V
 
-        private const val KEY_CHARACTER_ID = "key_character_id"
-        private const val KEY_ID_SOURCE = "key_id_source"
-        private const val KEY_IS_NEW_CHARACTER = "key_is_new_character"
-        private const val KEY_ACTIVE_CHARACTER_ID = "key_active_character_id"
+        private const val KEY_SCAN_MODE = "key_scan_mode"
+        private const val KEY_CREATOR_ARCHETYPE = "key_creator_archetype"
+        private const val KEY_CREATOR_NAME = "key_creator_name"
+        private const val PREFIX_SCANNED = "scanned_char"
+        private const val PREFIX_ACTIVE = "active_char"
+        private const val KEY_PENDING_HIGHSCORE_SAVE = "key_pending_highscore_save"
+        private const val KEY_HIGHSCORE_SAVE_STATUS = "key_highscore_save_status"
     }
 }

@@ -1,95 +1,63 @@
 package com.example.nfc_hordeshooter.game
 
-import com.example.nfc_hordeshooter.data.CharacterProfile
+import com.example.nfc_hordeshooter.data.CharacterArchetype
+import com.example.nfc_hordeshooter.data.TagCharacter
+import kotlin.math.PI
 import kotlin.random.Random
 
 /**
- * Reine Kotlin-Simulationslogik für den 2D-Horde-Slayer-Prototyp.
+ * Reine Kotlin-Simulationslogik für den 2D-Roguelike-Horde-Slayer.
  *
- * Verantwortlich für:
- * - Direkte Ableitung der Spielerwerte aus `helmLevel`, `brustLevel` und `beineLevel`
- * - Spielerbewegung (begrenzt auf die Arena)
- * - Regelmäßiges Spawnen des Gegnertyps am Arenarand & Gegnerverfolgung
- * - Automatischen Nahbereichsangriff & XP-/Level-Fortschritt pro Kill
- * - Pausieren beim Level-Up zur Auswahl von Helm, Brust oder Beine
- * - Kontaktschaden mit Schadensreduktion & Game-Over-Erkennung
+ * Charakterspezifische Angriffe auf Basis der festen Archetyp-Werte:
+ * - [CharacterArchetype.CYBER_RANGER]: Schießt 3 Pfeile in Laufrichtung (`player.facing`)
+ * - [CharacterArchetype.IRON_VANGUARD]: Nahbereichs-Halbkreis-Hieb (180°) in Laufrichtung (`player.facing`)
+ * - [CharacterArchetype.VOLT_STRIKER]: Auto-Targeting auf den nächsten Gegner mit breitem geradem Stoß im Trefferkreis
  */
 class HordeGameEngine(
     private val random: Random = Random.Default
 ) {
-    private data class PlayerCombatStats(
-        val maxHp: Int,
-        val damageReduction: Int,
-        val moveSpeed: Float,
-        val attackDamage: Int,
-        val attackCooldownSec: Float
+
+    /**
+     * Erstellt den Startzustand eines neuen Runs ausschließlich aus den festen Basiswerten
+     * des [CharacterArchetype] von [character].
+     */
+    fun createInitialState(
+        character: TagCharacter,
+        arenaWidth: Float,
+        arenaHeight: Float
+    ): HordeGameState = createInitialState(
+        archetype = character.archetype,
+        arenaWidth = arenaWidth,
+        arenaHeight = arenaHeight
     )
 
     /**
-     * Erstellt den Startzustand eines neuen Runs auf Basis der Werte aus [profile].
+     * Erstellt den Startzustand eines neuen Runs aus den Basiswerten von [archetype].
      */
     fun createInitialState(
-        profile: CharacterProfile,
+        archetype: CharacterArchetype,
         arenaWidth: Float,
         arenaHeight: Float
     ): HordeGameState {
         val safeWidth = arenaWidth.coerceAtLeast(0f)
         val safeHeight = arenaHeight.coerceAtLeast(0f)
-        val stats = computePlayerStats(profile)
-        val startLevel = profile.level.coerceAtLeast(CharacterProfile.INITIAL_LEVEL)
 
         val player = PlayerEntity(
             position = Vec2(safeWidth / 2f, safeHeight / 2f),
-            hp = stats.maxHp,
-            maxHp = stats.maxHp,
-            damageReduction = stats.damageReduction,
-            moveSpeed = stats.moveSpeed,
-            attackRadius = profile.archetype.attackRadius,
-            attackDamage = stats.attackDamage,
-            attackCooldownSec = stats.attackCooldownSec
+            hp = archetype.baseHp,
+            maxHp = archetype.baseHp,
+            moveSpeed = archetype.baseSpeed,
+            attackRadius = archetype.attackRadius,
+            attackDamage = archetype.baseDamage,
+            attackCooldownSec = archetype.baseAttackCooldownSec
         )
 
         return HordeGameState(
             arenaWidth = safeWidth,
             arenaHeight = safeHeight,
-            archetype = profile.archetype,
+            archetype = archetype,
             player = player,
-            currentLevel = startLevel,
-            currentXp = 0,
-            xpToNextLevel = xpRequiredForLevel(startLevel),
             spawnTimerSec = INITIAL_SPAWN_DELAY_SEC
-        )
-    }
-
-    /**
-     * Überträgt aktualisierte Ausrüstungsstufen aus [updatedProfile] sofort auf den laufenden Run.
-     * Erhöht sich dadurch `maxHp` (Brust-Upgrade), erhält der Spieler die zusätzlichen HP direkt dazu.
-     */
-    fun applyProfileUpgrade(
-        state: HordeGameState,
-        updatedProfile: CharacterProfile,
-        clearPendingLevelUp: Boolean = true
-    ): HordeGameState {
-        val stats = computePlayerStats(updatedProfile)
-        val hpGain = (stats.maxHp - state.player.maxHp).coerceAtLeast(0)
-        val newHp = (state.player.hp + hpGain).coerceIn(0, stats.maxHp)
-
-        val updatedPlayer = state.player.copy(
-            hp = newHp,
-            maxHp = stats.maxHp,
-            damageReduction = stats.damageReduction,
-            moveSpeed = stats.moveSpeed,
-            attackDamage = stats.attackDamage,
-            attackCooldownSec = stats.attackCooldownSec,
-            attackTimerSec = state.player.attackTimerSec.coerceAtMost(stats.attackCooldownSec)
-        )
-
-        val nextLevel = maxOf(state.currentLevel, updatedProfile.level)
-        return state.copy(
-            player = updatedPlayer,
-            currentLevel = nextLevel,
-            xpToNextLevel = xpRequiredForLevel(nextLevel),
-            pendingLevelUp = if (clearPendingLevelUp) false else state.pendingLevelUp
         )
     }
 
@@ -117,14 +85,13 @@ class HordeGameEngine(
 
     /**
      * Führt genau einen Simulationsschritt über [deltaSec] Sekunden aus.
-     * Während `isGameOver` oder `pendingLevelUp` pausiert die Simulation.
      */
     fun step(
         state: HordeGameState,
         deltaSec: Float,
         moveInput: Vec2
     ): HordeGameState {
-        if (state.isGameOver || state.pendingLevelUp || state.arenaWidth <= 0f || state.arenaHeight <= 0f) {
+        if (state.isGameOver || state.arenaWidth <= 0f || state.arenaHeight <= 0f) {
             return state
         }
 
@@ -150,19 +117,23 @@ class HordeGameEngine(
             invulnerabilityTimerSec = (state.player.invulnerabilityTimerSec - dt).coerceAtLeast(0f)
         )
 
-        // 2. Gegnerbewegung Richtung Spieler
-        val movedEnemies = state.enemies.map { enemy ->
-            val direction = (updatedPlayer.position - enemy.position).normalized()
-            val nextPos = enemy.position + direction * (enemy.moveSpeed * dt)
-            enemy.copy(position = nextPos)
+        // 2. Gegnerbewegung & Dash-KI aktualisieren
+        val activeEnemies = state.enemies.map { enemy ->
+            updateEnemy(
+                enemy = enemy,
+                playerPos = updatedPlayer.position,
+                arenaWidth = state.arenaWidth,
+                arenaHeight = state.arenaHeight,
+                dt = dt
+            )
         }.toMutableList()
 
-        // 3. Regelmäßiges Spawnen neuer Gegner am Arenarand
+        // 3. Regelmäßiges Spawnen neuer Gegner (Skalierung über elapsedSec)
         var nextSpawnTimer = state.spawnTimerSec - dt
         var nextEnemyId = state.nextEnemyId
         if (nextSpawnTimer <= 0f) {
-            if (movedEnemies.size < MAX_ACTIVE_ENEMIES) {
-                movedEnemies.add(
+            if (activeEnemies.size < MAX_ACTIVE_ENEMIES) {
+                activeEnemies.add(
                     spawnEdgeEnemy(
                         id = nextEnemyId,
                         arenaWidth = state.arenaWidth,
@@ -175,62 +146,182 @@ class HordeGameEngine(
             nextSpawnTimer = currentSpawnInterval(newElapsed)
         }
 
-        // 4. Visuellen Angriffspuls herunterzählen
-        var nextPulse = state.attackPulse
-            ?.let { pulse ->
-                val remaining = pulse.remainingSec - dt
-                if (remaining > 0f) pulse.copy(remainingSec = remaining) else null
-            }
+        // 4. Visuellen Angriffseffekt herunterzählen
+        var nextAttackEffect = state.attackEffect?.ticked(dt)
+        var nextProjectileId = state.nextProjectileId
+        val activeProjectiles = state.projectiles.toMutableList()
 
-        // 5. Automatischer Nahbereichsangriff gegen Gegner im Radius
         var killsThisStep = 0
-        val survivingEnemies = if (updatedPlayer.attackTimerSec <= 0f) {
-            val enemiesInRange = movedEnemies.any { enemy ->
-                updatedPlayer.position.distanceTo(enemy.position) <=
-                    updatedPlayer.attackRadius + enemy.radius
-            }
+        var scoreGainThisStep = 0
 
-            if (enemiesInRange) {
-                updatedPlayer = updatedPlayer.copy(attackTimerSec = updatedPlayer.attackCooldownSec)
-                nextPulse = AttackPulseEffect(
-                    position = updatedPlayer.position,
-                    radius = updatedPlayer.attackRadius,
-                    remainingSec = ATTACK_PULSE_DURATION_SEC,
-                    durationSec = ATTACK_PULSE_DURATION_SEC
-                )
+        // 5. Charakterspezifischen Angriff auslösen, wenn Cooldown abgelaufen
+        if (updatedPlayer.attackTimerSec <= 0f) {
+            when (state.archetype) {
+                CharacterArchetype.CYBER_RANGER -> {
+                    if (activeEnemies.isNotEmpty()) {
+                        val aimDir = updatedPlayer.facing.normalized()
+                            .let { if (it.length() > 0f) it else Vec2(0f, -1f) }
+                        val spreadAngles = listOf(-RANGER_SPREAD_RADIANS, 0f, RANGER_SPREAD_RADIANS)
+                        for (angle in spreadAngles) {
+                            val dir = aimDir.rotated(angle).normalized()
+                            activeProjectiles.add(
+                                ProjectileEntity(
+                                    id = nextProjectileId++,
+                                    position = updatedPlayer.position + dir * (updatedPlayer.radius * 0.7f),
+                                    velocity = dir * RANGER_PROJECTILE_SPEED,
+                                    radius = RANGER_PROJECTILE_RADIUS,
+                                    damage = updatedPlayer.attackDamage,
+                                    remainingRange = updatedPlayer.attackRadius
+                                )
+                            )
+                        }
+                        updatedPlayer = updatedPlayer.copy(attackTimerSec = updatedPlayer.attackCooldownSec)
+                    }
+                }
 
-                movedEnemies.mapNotNull { enemy ->
-                    val inRange = updatedPlayer.position.distanceTo(enemy.position) <=
-                        updatedPlayer.attackRadius + enemy.radius
-                    if (!inRange) {
-                        enemy
-                    } else {
-                        val remainingHp = enemy.hp - updatedPlayer.attackDamage
-                        if (remainingHp <= 0) {
-                            killsThisStep += 1
-                            null
-                        } else {
-                            enemy.copy(hp = remainingHp)
+                CharacterArchetype.IRON_VANGUARD -> {
+                    val aimDir = updatedPlayer.facing.normalized()
+                        .let { if (it.length() > 0f) it else Vec2(0f, -1f) }
+                    val hasTargetInArc = activeEnemies.any { enemy ->
+                        isInsideHalfCircle(
+                            origin = updatedPlayer.position,
+                            facing = aimDir,
+                            swingRadius = updatedPlayer.attackRadius,
+                            playerRadius = updatedPlayer.radius,
+                            enemy = enemy
+                        )
+                    }
+
+                    if (hasTargetInArc) {
+                        updatedPlayer = updatedPlayer.copy(attackTimerSec = updatedPlayer.attackCooldownSec)
+                        nextAttackEffect = AttackEffect.HalfCircleSwing(
+                            origin = updatedPlayer.position,
+                            direction = aimDir,
+                            radius = updatedPlayer.attackRadius,
+                            remainingSec = SWING_EFFECT_DURATION_SEC,
+                            durationSec = SWING_EFFECT_DURATION_SEC
+                        )
+
+                        val iter = activeEnemies.listIterator()
+                        while (iter.hasNext()) {
+                            val enemy = iter.next()
+                            if (isInsideHalfCircle(
+                                    origin = updatedPlayer.position,
+                                    facing = aimDir,
+                                    swingRadius = updatedPlayer.attackRadius,
+                                    playerRadius = updatedPlayer.radius,
+                                    enemy = enemy
+                                )
+                            ) {
+                                val remainingHp = enemy.hp - updatedPlayer.attackDamage
+                                if (remainingHp <= 0) {
+                                    killsThisStep += 1
+                                    scoreGainThisStep += enemy.scoreValue
+                                    iter.remove()
+                                } else {
+                                    iter.set(enemy.copy(hp = remainingHp))
+                                }
+                            }
                         }
                     }
                 }
-            } else {
-                movedEnemies
+
+                CharacterArchetype.VOLT_STRIKER -> {
+                    val nearestEnemy = activeEnemies
+                        .filter { enemy ->
+                            updatedPlayer.position.distanceTo(enemy.position) <=
+                                updatedPlayer.attackRadius + enemy.radius
+                        }
+                        .minByOrNull { enemy ->
+                            updatedPlayer.position.distanceTo(enemy.position)
+                        }
+
+                    if (nearestEnemy != null) {
+                        val punchDir = (nearestEnemy.position - updatedPlayer.position).normalized()
+                            .let { if (it.length() > 0f) it else updatedPlayer.facing }
+                        val lineStart = updatedPlayer.position
+                        val lineEnd = updatedPlayer.position + punchDir * updatedPlayer.attackRadius
+
+                        updatedPlayer = updatedPlayer.copy(
+                            facing = punchDir,
+                            attackTimerSec = updatedPlayer.attackCooldownSec
+                        )
+                        nextAttackEffect = AttackEffect.StraightLinePunch(
+                            start = lineStart,
+                            end = lineEnd,
+                            halfWidth = STRIKER_LINE_HALF_WIDTH,
+                            remainingSec = PUNCH_EFFECT_DURATION_SEC,
+                            durationSec = PUNCH_EFFECT_DURATION_SEC
+                        )
+
+                        val iter = activeEnemies.listIterator()
+                        while (iter.hasNext()) {
+                            val enemy = iter.next()
+                            val distToLine = distancePointToSegment(enemy.position, lineStart, lineEnd)
+                            if (distToLine <= STRIKER_LINE_HALF_WIDTH + enemy.radius) {
+                                val remainingHp = enemy.hp - updatedPlayer.attackDamage
+                                if (remainingHp <= 0) {
+                                    killsThisStep += 1
+                                    scoreGainThisStep += enemy.scoreValue
+                                    iter.remove()
+                                } else {
+                                    iter.set(enemy.copy(hp = remainingHp))
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        } else {
-            movedEnemies
         }
 
-        // 6. Kontaktschaden durch Gegner prüfen (abzüglich Brust-Schadensreduktion)
+        // 6. Projektile (Pfeile des Cyber Rangers) bewegen & Treffer auswerten
+        val survivingProjectiles = mutableListOf<ProjectileEntity>()
+        for (projectile in activeProjectiles) {
+            val stepDelta = projectile.velocity * dt
+            val stepDist = stepDelta.length()
+            val nextPos = projectile.position + stepDelta
+            val nextRemainingRange = projectile.remainingRange - stepDist
+
+            val hitIndex = activeEnemies.indexOfFirst { enemy ->
+                distancePointToSegment(enemy.position, projectile.position, nextPos) <=
+                    projectile.radius + enemy.radius
+            }
+
+            if (hitIndex >= 0) {
+                val hitEnemy = activeEnemies[hitIndex]
+                val remainingHp = hitEnemy.hp - projectile.damage
+                if (remainingHp <= 0) {
+                    killsThisStep += 1
+                    scoreGainThisStep += hitEnemy.scoreValue
+                    activeEnemies.removeAt(hitIndex)
+                } else {
+                    activeEnemies[hitIndex] = hitEnemy.copy(hp = remainingHp)
+                }
+                continue
+            }
+
+            val inArena = nextPos.x >= -projectile.radius &&
+                nextPos.x <= state.arenaWidth + projectile.radius &&
+                nextPos.y >= -projectile.radius &&
+                nextPos.y <= state.arenaHeight + projectile.radius
+            if (nextRemainingRange > 0f && inArena) {
+                survivingProjectiles.add(
+                    projectile.copy(
+                        position = nextPos,
+                        remainingRange = nextRemainingRange
+                    )
+                )
+            }
+        }
+
+        // 7. Kontaktschaden durch Gegner prüfen
         if (updatedPlayer.invulnerabilityTimerSec <= 0f) {
-            val collidingEnemy = survivingEnemies.firstOrNull { enemy ->
+            val collidingEnemy = activeEnemies.firstOrNull { enemy ->
                 updatedPlayer.position.distanceTo(enemy.position) <
                     updatedPlayer.radius + enemy.radius
             }
             if (collidingEnemy != null) {
-                val effectiveDamage =
-                    (collidingEnemy.contactDamage - updatedPlayer.damageReduction).coerceAtLeast(1)
-                val remainingHp = (updatedPlayer.hp - effectiveDamage).coerceAtLeast(0)
+                val remainingHp = (updatedPlayer.hp - collidingEnemy.contactDamage).coerceAtLeast(0)
                 updatedPlayer = updatedPlayer.copy(
                     hp = remainingHp,
                     invulnerabilityTimerSec = INVULNERABILITY_DURATION_SEC
@@ -238,51 +329,165 @@ class HordeGameEngine(
             }
         }
 
-        // 7. XP und Level-Up durch besiegte Gegner berechnen
         val isGameOver = updatedPlayer.hp <= 0
-        var nextLevel = state.currentLevel
-        var nextXp = state.currentXp + killsThisStep * XP_PER_KILL
-        var nextXpTarget = state.xpToNextLevel
-        var pendingLevelUp = state.pendingLevelUp
-
-        if (!isGameOver && nextXp >= nextXpTarget) {
-            nextXp -= nextXpTarget
-            nextLevel += 1
-            nextXpTarget = xpRequiredForLevel(nextLevel)
-            pendingLevelUp = true
-        }
 
         return state.copy(
             player = updatedPlayer,
-            enemies = survivingEnemies,
-            attackPulse = nextPulse,
-            score = state.score + killsThisStep * SCORE_PER_KILL,
+            enemies = activeEnemies,
+            projectiles = survivingProjectiles,
+            attackEffect = nextAttackEffect,
+            score = state.score + scoreGainThisStep,
             kills = state.kills + killsThisStep,
-            currentLevel = nextLevel,
-            currentXp = nextXp,
-            xpToNextLevel = nextXpTarget,
-            pendingLevelUp = pendingLevelUp,
             elapsedSec = newElapsed,
             spawnTimerSec = nextSpawnTimer,
             nextEnemyId = nextEnemyId,
+            nextProjectileId = nextProjectileId,
             isGameOver = isGameOver
         )
     }
 
-    private fun computePlayerStats(profile: CharacterProfile): PlayerCombatStats {
-        val archetype = profile.archetype
-        return PlayerCombatStats(
-            maxHp = archetype.baseHp + profile.brustLevel * BRUST_HP_PER_LEVEL,
-            damageReduction = (profile.brustLevel * BRUST_ARMOR_PER_LEVEL).coerceAtMost(MAX_DAMAGE_REDUCTION),
-            moveSpeed = archetype.baseSpeed + profile.beineLevel * BEINE_SPEED_PER_LEVEL,
-            attackDamage = archetype.baseDamage + profile.helmLevel * HELM_DAMAGE_PER_LEVEL,
-            attackCooldownSec = (archetype.baseAttackCooldownSec - profile.helmLevel * HELM_COOLDOWN_REDUCTION_SEC)
-                .coerceAtLeast(MIN_ATTACK_COOLDOWN_SEC)
-        )
+    private fun isInsideHalfCircle(
+        origin: Vec2,
+        facing: Vec2,
+        swingRadius: Float,
+        playerRadius: Float,
+        enemy: EnemyEntity
+    ): Boolean {
+        val toEnemy = enemy.position - origin
+        val dist = toEnemy.length()
+        if (dist > swingRadius + enemy.radius) return false
+        if (dist <= playerRadius + enemy.radius) return true
+        return toEnemy.normalized().dot(facing) >= 0f
     }
 
-    internal fun xpRequiredForLevel(level: Int): Int {
-        return BASE_XP_TO_LEVEL + (level.coerceAtLeast(1) - 1) * XP_STEP_PER_LEVEL
+    private fun distancePointToSegment(point: Vec2, segStart: Vec2, segEnd: Vec2): Float {
+        val seg = segEnd - segStart
+        val lenSq = seg.dot(seg)
+        if (lenSq <= 1e-6f) return point.distanceTo(segStart)
+        val t = ((point - segStart).dot(seg) / lenSq).coerceIn(0f, 1f)
+        val closest = segStart + seg * t
+        return point.distanceTo(closest)
+    }
+
+    private fun updateEnemy(
+        enemy: EnemyEntity,
+        playerPos: Vec2,
+        arenaWidth: Float,
+        arenaHeight: Float,
+        dt: Float
+    ): EnemyEntity {
+        if (enemy.type != EnemyType.DASHER) {
+            val direction = (playerPos - enemy.position).normalized()
+            val nextPos = enemy.position + direction * (enemy.moveSpeed * dt)
+            return enemy.copy(
+                position = nextPos,
+                facing = if (direction.length() > 0f) direction else enemy.facing
+            )
+        }
+
+        return when (enemy.dashPhase) {
+            DashPhase.CHASING -> {
+                val nextCooldown = (enemy.dashCooldownSec - dt).coerceAtLeast(0f)
+                val toPlayer = playerPos - enemy.position
+                val distance = toPlayer.length()
+                val direction = toPlayer.normalized()
+
+                if (nextCooldown <= 0f && distance <= DASHER_TRIGGER_RANGE && distance > enemy.radius) {
+                    enemy.copy(
+                        facing = direction,
+                        dashPhase = DashPhase.TELEGRAPHING,
+                        dashTimerSec = DASHER_TELEGRAPH_SEC,
+                        dashCooldownSec = 0f,
+                        dashDirection = direction
+                    )
+                } else {
+                    enemy.copy(
+                        position = enemy.position + direction * (enemy.moveSpeed * dt),
+                        facing = if (direction.length() > 0f) direction else enemy.facing,
+                        dashCooldownSec = nextCooldown
+                    )
+                }
+            }
+
+            DashPhase.TELEGRAPHING -> {
+                val remaining = enemy.dashTimerSec - dt
+                if (remaining <= 0f) {
+                    enemy.copy(
+                        dashPhase = DashPhase.DASHING,
+                        dashTimerSec = DASHER_DASH_DURATION_SEC
+                    )
+                } else {
+                    enemy.copy(dashTimerSec = remaining)
+                }
+            }
+
+            DashPhase.DASHING -> {
+                val rawNextPos = enemy.position + enemy.dashDirection * (DASHER_DASH_SPEED * dt)
+                val clampedPos = clampPosition(rawNextPos, enemy.radius, arenaWidth, arenaHeight)
+                val remaining = enemy.dashTimerSec - dt
+                if (remaining <= 0f) {
+                    enemy.copy(
+                        position = clampedPos,
+                        dashPhase = DashPhase.CHASING,
+                        dashTimerSec = 0f,
+                        dashCooldownSec = DASHER_COOLDOWN_SEC,
+                        dashDirection = Vec2.ZERO
+                    )
+                } else {
+                    enemy.copy(
+                        position = clampedPos,
+                        dashTimerSec = remaining
+                    )
+                }
+            }
+        }
+    }
+
+    internal fun createEnemy(
+        id: Long,
+        type: EnemyType,
+        position: Vec2,
+        elapsedSec: Float = 0f
+    ): EnemyEntity {
+        val speedBonus = (elapsedSec * 1.1f).coerceAtMost(45f)
+        return when (type) {
+            EnemyType.STANDARD -> EnemyEntity(
+                id = id,
+                type = EnemyType.STANDARD,
+                position = position,
+                radius = STANDARD_ENEMY_RADIUS,
+                hp = STANDARD_ENEMY_HP,
+                maxHp = STANDARD_ENEMY_HP,
+                moveSpeed = STANDARD_ENEMY_SPEED + speedBonus,
+                contactDamage = STANDARD_CONTACT_DAMAGE,
+                scoreValue = STANDARD_SCORE_VALUE
+            )
+
+            EnemyType.BRUTE -> EnemyEntity(
+                id = id,
+                type = EnemyType.BRUTE,
+                position = position,
+                radius = BRUTE_ENEMY_RADIUS,
+                hp = BRUTE_ENEMY_HP,
+                maxHp = BRUTE_ENEMY_HP,
+                moveSpeed = BRUTE_ENEMY_SPEED + speedBonus * 0.45f,
+                contactDamage = BRUTE_CONTACT_DAMAGE,
+                scoreValue = BRUTE_SCORE_VALUE
+            )
+
+            EnemyType.DASHER -> EnemyEntity(
+                id = id,
+                type = EnemyType.DASHER,
+                position = position,
+                radius = DASHER_ENEMY_RADIUS,
+                hp = DASHER_ENEMY_HP,
+                maxHp = DASHER_ENEMY_HP,
+                moveSpeed = DASHER_ENEMY_SPEED + speedBonus * 0.8f,
+                contactDamage = DASHER_CONTACT_DAMAGE,
+                scoreValue = DASHER_SCORE_VALUE,
+                dashCooldownSec = DASHER_INITIAL_COOLDOWN_SEC
+            )
+        }
     }
 
     private fun spawnEdgeEnemy(
@@ -291,24 +496,35 @@ class HordeGameEngine(
         arenaHeight: Float,
         elapsedSec: Float
     ): EnemyEntity {
-        val margin = ENEMY_RADIUS + 8f
+        val type = rollEnemyType()
+        val radius = when (type) {
+            EnemyType.STANDARD -> STANDARD_ENEMY_RADIUS
+            EnemyType.BRUTE -> BRUTE_ENEMY_RADIUS
+            EnemyType.DASHER -> DASHER_ENEMY_RADIUS
+        }
+        val margin = radius + 8f
         val spawnPos = when (random.nextInt(4)) {
-            0 -> Vec2(randomCoordinate(arenaWidth), margin) // Oben
-            1 -> Vec2(randomCoordinate(arenaWidth), (arenaHeight - margin).coerceAtLeast(margin)) // Unten
-            2 -> Vec2(margin, randomCoordinate(arenaHeight)) // Links
-            else -> Vec2((arenaWidth - margin).coerceAtLeast(margin), randomCoordinate(arenaHeight)) // Rechts
+            0 -> Vec2(randomCoordinate(arenaWidth), margin)
+            1 -> Vec2(randomCoordinate(arenaWidth), (arenaHeight - margin).coerceAtLeast(margin))
+            2 -> Vec2(margin, randomCoordinate(arenaHeight))
+            else -> Vec2((arenaWidth - margin).coerceAtLeast(margin), randomCoordinate(arenaHeight))
         }
 
-        val speedBonus = (elapsedSec * 1.2f).coerceAtMost(55f)
-        return EnemyEntity(
+        return createEnemy(
             id = id,
+            type = type,
             position = spawnPos,
-            radius = ENEMY_RADIUS,
-            hp = ENEMY_HP,
-            maxHp = ENEMY_HP,
-            moveSpeed = ENEMY_BASE_SPEED + speedBonus,
-            contactDamage = ENEMY_CONTACT_DAMAGE
+            elapsedSec = elapsedSec
         )
+    }
+
+    private fun rollEnemyType(): EnemyType {
+        val roll = random.nextFloat()
+        return when {
+            roll < 0.54f -> EnemyType.STANDARD
+            roll < 0.77f -> EnemyType.BRUTE
+            else -> EnemyType.DASHER
+        }
     }
 
     private fun currentSpawnInterval(elapsedSec: Float): Float {
@@ -331,33 +547,52 @@ class HordeGameEngine(
 
     companion object {
         private const val MAX_DELTA_SEC = 0.05f
-
-        private const val BRUST_HP_PER_LEVEL = 20
-        private const val BRUST_ARMOR_PER_LEVEL = 2
-        private const val MAX_DAMAGE_REDUCTION = 10
-
-        private const val BEINE_SPEED_PER_LEVEL = 25f
-
-        private const val HELM_DAMAGE_PER_LEVEL = 8
-        private const val HELM_COOLDOWN_REDUCTION_SEC = 0.05f
-        private const val MIN_ATTACK_COOLDOWN_SEC = 0.30f
-
         private const val INVULNERABILITY_DURATION_SEC = 0.55f
-        private const val ATTACK_PULSE_DURATION_SEC = 0.22f
 
-        private const val ENEMY_RADIUS = 20f
-        private const val ENEMY_HP = 45
-        private const val ENEMY_BASE_SPEED = 130f
-        private const val ENEMY_CONTACT_DAMAGE = 15
+        // Cyber Ranger: 3 Pfeile in Laufrichtung mit größerer Reichweite
+        private const val RANGER_PROJECTILE_SPEED = 600f
+        private const val RANGER_PROJECTILE_RADIUS = 7f
+        private const val RANGER_SPREAD_RADIANS = (14f * PI / 180f).toFloat()
+
+        // Iron Vanguard: Nahbereichs-Halbkreis-Hieb
+        private const val SWING_EFFECT_DURATION_SEC = 0.24f
+
+        // Volt Striker: Breiter gerader Energie-Stoß im Trefferkreis
+        internal const val STRIKER_LINE_HALF_WIDTH = 28f
+        private const val PUNCH_EFFECT_DURATION_SEC = 0.20f
+
+        // Standard-Gegner
+        private const val STANDARD_ENEMY_RADIUS = 20f
+        private const val STANDARD_ENEMY_HP = 45
+        private const val STANDARD_ENEMY_SPEED = 130f
+        private const val STANDARD_CONTACT_DAMAGE = 15
+        private const val STANDARD_SCORE_VALUE = 25
+
+        // Schwerer Brute-Gegner: deutlich mehr HP, niedrigere Laufgeschwindigkeit
+        private const val BRUTE_ENEMY_RADIUS = 28f
+        private const val BRUTE_ENEMY_HP = 125
+        private const val BRUTE_ENEMY_SPEED = 75f
+        private const val BRUTE_CONTACT_DAMAGE = 24
+        private const val BRUTE_SCORE_VALUE = 50
+
+        // Schneller Dasher-Gegner: schneller + Dash-Reichweite (265 / 257.6) > Archer-Reichweite (215)
+        private const val DASHER_ENEMY_RADIUS = 16f
+        private const val DASHER_ENEMY_HP = 35
+        private const val DASHER_ENEMY_SPEED = 175f
+        private const val DASHER_CONTACT_DAMAGE = 18
+        private const val DASHER_SCORE_VALUE = 40
+
+        internal const val DASHER_TRIGGER_RANGE = 265f
+        internal const val DASHER_TELEGRAPH_SEC = 0.45f
+        internal const val DASHER_DASH_SPEED = 560f
+        internal const val DASHER_DASH_DURATION_SEC = 0.46f
+        internal const val DASHER_DASH_DISTANCE = DASHER_DASH_SPEED * DASHER_DASH_DURATION_SEC
+        private const val DASHER_INITIAL_COOLDOWN_SEC = 0.7f
+        private const val DASHER_COOLDOWN_SEC = 2.4f
 
         private const val INITIAL_SPAWN_DELAY_SEC = 0.4f
         private const val BASE_SPAWN_INTERVAL_SEC = 1.2f
         private const val MIN_SPAWN_INTERVAL_SEC = 0.45f
         private const val MAX_ACTIVE_ENEMIES = 40
-
-        private const val SCORE_PER_KILL = 25
-        private const val XP_PER_KILL = 10
-        private const val BASE_XP_TO_LEVEL = 30
-        private const val XP_STEP_PER_LEVEL = 15
     }
 }

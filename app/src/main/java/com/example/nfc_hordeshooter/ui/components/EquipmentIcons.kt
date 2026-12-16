@@ -3,17 +3,6 @@ package com.example.nfc_hordeshooter.ui.components
 import androidx.annotation.DrawableRes
 import com.example.nfc_hordeshooter.R
 import com.example.nfc_hordeshooter.data.CharacterArchetype
-import com.example.nfc_hordeshooter.data.EquipmentSlot
-
-/**
- * Liefert die zugehörige 2D-Icon-Ressource aus `res/drawable/` für den jeweiligen Ausrüstungs-Slot.
- */
-@DrawableRes
-fun EquipmentSlot.drawableRes(): Int = when (this) {
-    EquipmentSlot.HELM -> R.drawable.ic_gear_helm
-    EquipmentSlot.BRUST -> R.drawable.ic_gear_brust
-    EquipmentSlot.BEINE -> R.drawable.ic_gear_beine
-}
 
 /**
  * Liefert das 2D-Sprite aus `res/drawable/` für einen der drei Charakter-Archetypen.

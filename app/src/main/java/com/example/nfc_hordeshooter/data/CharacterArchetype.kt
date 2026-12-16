@@ -1,11 +1,10 @@
 package com.example.nfc_hordeshooter.data
 
 /**
- * Die drei spielbaren Charakter-Archetypen des Demo-Spiels.
- * Jeder erkannte NFC-Tag wird über seine `characterId` eindeutig einem der drei Charaktere zugeordnet.
+ * Die drei spielbaren Charakter-Archetypen des Roguelike-Spiels.
  */
 enum class CharacterArchetype(
-    val defaultId: String,
+    val tagKey: String,
     val displayName: String,
     val roleLabel: String,
     val baseHp: Int,
@@ -16,34 +15,34 @@ enum class CharacterArchetype(
     val accentColorArgb: Long
 ) {
     CYBER_RANGER(
-        defaultId = "cyber_ranger",
+        tagKey = "cyber_ranger",
         displayName = "Cyber Ranger",
-        roleLabel = "Ausgewogen · Große Reichweite",
+        roleLabel = "3 Pfeile · Große Reichweite",
         baseHp = 100,
         baseSpeed = 270f,
         baseDamage = 25,
         baseAttackCooldownSec = 0.70f,
-        attackRadius = 148f,
+        attackRadius = 215f,
         accentColorArgb = 0xFF4DD0E1L
     ),
     IRON_VANGUARD(
-        defaultId = "iron_vanguard",
+        tagKey = "iron_vanguard",
         displayName = "Iron Vanguard",
-        roleLabel = "Tank · Hohe HP & Schaden",
+        roleLabel = "Halbkreis-Hieb · Tank",
         baseHp = 140,
         baseSpeed = 235f,
         baseDamage = 32,
         baseAttackCooldownSec = 0.84f,
-        attackRadius = 128f,
+        attackRadius = 108f,
         accentColorArgb = 0xFFFFB74DL
     ),
     VOLT_STRIKER(
-        defaultId = "volt_striker",
+        tagKey = "volt_striker",
         displayName = "Volt Striker",
-        roleLabel = "Schnell · Hohes Angriffstempo",
+        roleLabel = "Auto-Ziel Stoß · Schnell",
         baseHp = 85,
         baseSpeed = 315f,
-        baseDamage = 22,
+        baseDamage = 11,
         baseAttackCooldownSec = 0.52f,
         attackRadius = 135f,
         accentColorArgb = 0xFFCE93D8L
@@ -51,38 +50,12 @@ enum class CharacterArchetype(
 
     companion object {
         /**
-         * Ordnet eine beliebige `characterId` (NDEF-Text oder Tag-UID) deterministisch einem
-         * der drei möglichen Charaktere zu.
+         * Strikter Lookup anhand bekannter Archetyp-Schlüssel (z. B. `cyber_ranger`).
+         * Gibt `null` zurück, wenn der Wert keinem bekannten Charakter entspricht.
          */
-        fun fromCharacterId(characterId: String): CharacterArchetype {
-            val normalized = characterId.trim().lowercase()
-            return when {
-                normalized.contains("vanguard") ||
-                    normalized.contains("knight") ||
-                    normalized.contains("tank") ||
-                    normalized == "2" -> IRON_VANGUARD
-
-                normalized.contains("striker") ||
-                    normalized.contains("volt") ||
-                    normalized.contains("mage") ||
-                    normalized == "3" -> VOLT_STRIKER
-
-                normalized.contains("ranger") ||
-                    normalized.contains("cyber") ||
-                    normalized == "1" -> CYBER_RANGER
-
-                else -> {
-                    val index = (normalized.hashCode() and 0x7FFFFFFF) % entries.size
-                    entries[index]
-                }
-            }
-        }
-
-        fun fromNameOrDefault(name: String?, fallbackCharacterId: String): CharacterArchetype {
-            if (!name.isNullOrBlank()) {
-                entries.firstOrNull { it.name == name }?.let { return it }
-            }
-            return fromCharacterId(fallbackCharacterId)
+        fun fromTagKey(value: String): CharacterArchetype? {
+            val normalized = value.trim().lowercase()
+            return entries.firstOrNull { it.tagKey == normalized }
         }
     }
 }

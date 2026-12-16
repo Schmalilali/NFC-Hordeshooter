@@ -1,7 +1,16 @@
 package com.example.nfc_hordeshooter.ui.state
 
-import com.example.nfc_hordeshooter.data.CharacterProfile
-import com.example.nfc_hordeshooter.nfc.CharacterIdSource
+import com.example.nfc_hordeshooter.data.CharacterArchetype
+import com.example.nfc_hordeshooter.data.TagCharacter
+import com.example.nfc_hordeshooter.nfc.NfcTagCodec
+
+/**
+ * Aktiver Modus des Scanner-Bildschirms.
+ */
+enum class ScannerMode {
+    SCAN,
+    CREATE
+}
 
 /**
  * Repräsentiert den aktuellen NFC-Scan-Status für die UI.
@@ -9,47 +18,68 @@ import com.example.nfc_hordeshooter.nfc.CharacterIdSource
 enum class NfcScanStatus(val label: String, val description: String) {
     /** App wartet auf einen NFC-Tag im Reader-Modus. */
     WAITING_FOR_TAG(
-        label = "Bereit zum Scannen",
-        description = "Halte einen NFC-Charakter-Tag an die Rückseite des Geräts."
+        label = "Ready to Scan",
+        description = "Hold a character NFC tag to the back of your device."
     ),
 
-    /** Ein NFC-Tag wurde erfolgreich erkannt und ausgewertet. */
+    /** Ein NFC-Tag mit gültigem Charakter wurde erkannt. */
     TAG_SCANNED(
-        label = "Tag erkannt",
-        description = "Charakter erfolgreich über NFC geladen. Du kannst das Spiel starten."
+        label = "Character Loaded",
+        description = "Tag character loaded via NFC. Tap Start Game to play."
+    ),
+
+    /** Ein leerer oder unkonfigurierter Tag wurde erkannt. */
+    BLANK_TAG_DETECTED(
+        label = "Blank Tag Detected",
+        description = "This NFC tag has no character yet. Create a new character on this tag."
     ),
 
     /** NFC-Hardware ist vorhanden, aber in den Systemeinstellungen deaktiviert. */
     NFC_DISABLED(
-        label = "NFC deaktiviert",
-        description = "Bitte aktiviere NFC in den Android-Einstellungen, um Tags zu scannen."
+        label = "NFC Disabled",
+        description = "Please enable NFC in Android settings to scan or write character tags."
     ),
 
     /** Gerät besitzt keinen NFC-Chip. */
     NFC_UNSUPPORTED(
-        label = "NFC nicht verfügbar",
-        description = "Dieses Gerät unterstützt kein NFC."
+        label = "NFC Unavailable",
+        description = "This device does not support NFC."
     ),
 
     /** Beim Auslesen des Tags ist ein Fehler aufgetreten. */
     SCAN_ERROR(
-        label = "Lesefehler",
-        description = "Der NFC-Tag konnte nicht vollständig gelesen werden. Bitte erneut scannen."
+        label = "Read Error",
+        description = "Could not read the NFC tag. Please hold the tag steady and try again."
     )
+}
+
+/**
+ * Zustand des In-App Character Creators zum Beschreiben neuer/leerer NFC-Tags.
+ */
+data class CharacterCreatorState(
+    val selectedArchetype: CharacterArchetype = CharacterArchetype.CYBER_RANGER,
+    val characterName: String = "",
+    val confirmOverwriteCharacter: TagCharacter? = null,
+    val allowOverwrite: Boolean = false,
+    val writeFeedback: String? = null
+) {
+    val sanitizedName: String
+        get() = NfcTagCodec.sanitizeName(characterName)
+
+    val isInputValid: Boolean
+        get() = sanitizedName.isNotEmpty()
 }
 
 /**
  * Unveränderlicher UI-Zustand für [com.example.nfc_hordeshooter.ui.screens.ScanScreen].
  */
 data class ScanUiState(
+    val mode: ScannerMode = ScannerMode.SCAN,
     val scanStatus: NfcScanStatus = NfcScanStatus.WAITING_FOR_TAG,
-    val characterId: String? = null,
-    val idSource: CharacterIdSource? = null,
-    val characterProfile: CharacterProfile? = null,
-    val isNewCharacter: Boolean = false,
+    val scannedCharacter: TagCharacter? = null,
+    val creatorState: CharacterCreatorState = CharacterCreatorState(),
     val statusDetail: String? = null
 ) {
-    /** Der Start-Button ist erst aktiv, wenn eine gültige characterId und ein Profil vorliegen. */
     val canStartGame: Boolean
-        get() = !characterId.isNullOrBlank() && characterProfile != null
+        get() = mode == ScannerMode.SCAN && scannedCharacter != null
 }
