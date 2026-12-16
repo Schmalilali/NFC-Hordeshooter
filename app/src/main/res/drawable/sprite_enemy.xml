@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Stachel-Körper des Gegners -->
+    <path
+        android:fillColor="#B71C1C"
+        android:strokeColor="#FF8A80"
+        android:strokeWidth="1.6"
+        android:pathData="M24,4 L31,12 L42,10 L37,21 L44,28 L35,34 L38,43 L28,38 L24,45 L20,38 L10,43 L13,34 L4,28 L11,21 L6,10 L17,12 Z" />
+
+    <!-- Innerer Kern -->
+    <path
+        android:fillColor="#E53935"
+        android:pathData="M24,13 A11,11 0 1,1 23.99,13 Z" />
+
+    <!-- Leuchtende Augen -->
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M16,21 L22,24 L17,27 Z" />
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M32,21 L27,27 L26,24 Z" />
+</vector>

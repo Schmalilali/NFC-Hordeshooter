@@ -1,0 +1,33 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="56dp"
+    android:height="56dp"
+    android:viewportWidth="56"
+    android:viewportHeight="56">
+
+    <!-- Schwere Panzerung / Oktogon-Körper -->
+    <path
+        android:fillColor="#4A148C"
+        android:strokeColor="#CE93D8"
+        android:strokeWidth="2.2"
+        android:pathData="M16,5 L40,5 L51,16 L51,40 L40,51 L16,51 L5,40 L5,16 Z" />
+
+    <!-- Schulter-Stacheln -->
+    <path
+        android:fillColor="#880E4F"
+        android:strokeColor="#F48FB1"
+        android:strokeWidth="1.4"
+        android:pathData="M11,14 L45,14 L47,30 L42,42 L14,42 L9,30 Z" />
+
+    <!-- Innerer Kern -->
+    <path
+        android:fillColor="#6A1B9A"
+        android:pathData="M17,19 L39,19 L39,37 L17,37 Z" />
+
+    <!-- Schwere, glühende Augen -->
+    <path
+        android:fillColor="#FFAB40"
+        android:pathData="M16,24 L25,26 L23,31 L16,29 Z" />
+    <path
+        android:fillColor="#FFAB40"
+        android:pathData="M40,24 L40,29 L33,31 L31,26 Z" />
+</vector>
