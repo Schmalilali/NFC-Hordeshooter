@@ -1,0 +1,42 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Schatten / Basis-Ring -->
+    <path
+        android:fillColor="#44000000"
+        android:pathData="M24,4A20,20 0,1 1,23.99 4Z" />
+
+    <!-- Schulterpanzerung -->
+    <path
+        android:fillColor="#00838F"
+        android:strokeColor="#B2EBF2"
+        android:strokeWidth="1.5"
+        android:pathData="M8,28 C8,18 14,13 24,13 C34,13 40,18 40,28 C40,35 33,39 24,39 C15,39 8,35 8,28 Z" />
+
+    <!-- Vorderer Energie-Blaster / Ausrichtungs-Spitze (zeigt nach oben) -->
+    <path
+        android:fillColor="#4DD0E1"
+        android:strokeColor="#E0F7FA"
+        android:strokeWidth="1.2"
+        android:pathData="M21,5 L27,5 L29,15 L19,15 Z" />
+
+    <!-- Helm / Kopf -->
+    <path
+        android:fillColor="#26C6DA"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.5"
+        android:pathData="M24,12 A10,10 0 1,1 23.99,12 Z" />
+
+    <!-- Visier (nach vorne ausgerichtet) -->
+    <path
+        android:fillColor="#00363D"
+        android:pathData="M17,18 C19,15 29,15 31,18 L29,22 C26,21 22,21 19,22 Z" />
+
+    <!-- Visier-Glanz -->
+    <path
+        android:fillColor="#80DEEA"
+        android:pathData="M20,17 L28,17 L27,19 L21,19 Z" />
+</vector>
