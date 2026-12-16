@@ -7,6 +7,7 @@ import com.example.nfc_hordeshooter.game.DashPhase
 import com.example.nfc_hordeshooter.game.EnemyEntity
 import com.example.nfc_hordeshooter.game.EnemyType
 import com.example.nfc_hordeshooter.game.HordeGameEngine
+import com.example.nfc_hordeshooter.game.RunArmorSlot
 import com.example.nfc_hordeshooter.game.Vec2
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -248,6 +249,9 @@ class HordeGameEngineTest {
         var state = engine.createInitialState(strikerCharacter, 600f, 800f)
         var ticks = 0
         while (!state.isGameOver && ticks < 2_500) {
+            if (state.pendingLevelUp) {
+                state = engine.applyArmorUpgrade(state, RunArmorSlot.HELMET)
+            }
             val input = if (ticks % 40 < 20) Vec2(0.7f, 0.2f) else Vec2(-0.7f, -0.2f)
             state = engine.step(state, deltaSec = 0.03f, moveInput = input)
             ticks++
@@ -256,6 +260,124 @@ class HordeGameEngineTest {
         assertTrue(state.elapsedSec > 0f)
         assertTrue(state.kills > 0)
         assertTrue(state.score > 0)
+    }
+
+    @Test
+    fun enemyHealthScalesOverTimeWhileContactDamageStaysFlat() {
+        val engine = HordeGameEngine(Random(7))
+
+        for (type in EnemyType.entries) {
+            val early = engine.createEnemy(1L, type, Vec2(100f, 100f), elapsedSec = 0f)
+            val late = engine.createEnemy(2L, type, Vec2(100f, 100f), elapsedSec = 90f)
+
+            assertEquals(early.hp, early.maxHp)
+            assertEquals(late.hp, late.maxHp)
+            assertTrue("Expected $type late HP (${late.maxHp}) > early HP (${early.maxHp})", late.maxHp > early.maxHp)
+            assertEquals(early.contactDamage, late.contactDamage)
+        }
+    }
+
+    @Test
+    fun killingEnemiesGrantsXpTriggersLevelUpAndPausesUntilChosen() {
+        val engine = HordeGameEngine(Random(8))
+        val baseState = engine.createInitialState(vanguardCharacter, 800f, 800f)
+        val enemies = (1L..3L).map { id ->
+            EnemyEntity(
+                id = id,
+                type = EnemyType.STANDARD,
+                position = baseState.player.position + Vec2(60f, 0f),
+                hp = 10,
+                maxHp = 45,
+                xpValue = 12
+            )
+        }
+        val state = baseState.copy(
+            player = baseState.player.copy(facing = Vec2(1f, 0f)),
+            enemies = enemies,
+            spawnTimerSec = 99f
+        )
+
+        val leveledState = engine.step(state, deltaSec = 0.02f, moveInput = Vec2.ZERO)
+
+        assertEquals(3, leveledState.kills)
+        assertEquals(2, leveledState.level)
+        assertEquals(6, leveledState.xp)
+        assertTrue(leveledState.pendingLevelUp)
+
+        val pausedStep = engine.step(leveledState, deltaSec = 0.05f, moveInput = Vec2(1f, 0f))
+        assertEquals(leveledState, pausedStep)
+    }
+
+    @Test
+    fun armorUpgradesImproveHelmetDpsChestplateReductionAndLegwareSpeedAndResetOnNewRun() {
+        val engine = HordeGameEngine(Random(9))
+        val initial = engine.createInitialState(rangerCharacter, 800f, 800f)
+        val pending = initial.copy(level = 2, pendingLevelUp = true)
+
+        val afterHelmet = engine.applyArmorUpgrade(pending, RunArmorSlot.HELMET)
+        assertFalse(afterHelmet.pendingLevelUp)
+        assertEquals(1, afterHelmet.helmLevel)
+        assertTrue(afterHelmet.player.attackDamage > initial.player.attackDamage)
+        assertTrue(afterHelmet.player.attackCooldownSec < initial.player.attackCooldownSec)
+
+        val afterChest = engine.applyArmorUpgrade(
+            afterHelmet.copy(level = 3, pendingLevelUp = true),
+            RunArmorSlot.CHESTPLATE
+        )
+        assertEquals(1, afterChest.chestplateLevel)
+        assertEquals(HordeGameEngine.CHESTPLATE_FLAT_REDUCTION, afterChest.player.damageReduction)
+
+        // Verify Chestplate reduces enemy contact damage flatly, with minimum floor of 1
+        val attacker = EnemyEntity(
+            id = 1L,
+            position = afterChest.player.position,
+            hp = 100,
+            maxHp = 100,
+            contactDamage = 15
+        )
+        val hitState = engine.step(
+            afterChest.copy(
+                player = afterChest.player.copy(attackTimerSec = 99f),
+                enemies = listOf(attacker),
+                spawnTimerSec = 99f
+            ),
+            deltaSec = 0.02f,
+            moveInput = Vec2.ZERO
+        )
+        assertEquals(
+            afterChest.player.hp - (15 - HordeGameEngine.CHESTPLATE_FLAT_REDUCTION),
+            hitState.player.hp
+        )
+
+        // High chestplate reduction clamps damage to minimum 1
+        val tankHitState = engine.step(
+            afterChest.copy(
+                player = afterChest.player.copy(damageReduction = 50, attackTimerSec = 99f),
+                enemies = listOf(attacker),
+                spawnTimerSec = 99f
+            ),
+            deltaSec = 0.02f,
+            moveInput = Vec2.ZERO
+        )
+        assertEquals(afterChest.player.hp - 1, tankHitState.player.hp)
+
+        val afterLegs = engine.applyArmorUpgrade(
+            afterChest.copy(level = 4, pendingLevelUp = true),
+            RunArmorSlot.LEGWARE
+        )
+        assertEquals(1, afterLegs.legwareLevel)
+        assertTrue(afterLegs.player.moveSpeed > initial.player.moveSpeed)
+
+        // New run resets everything back to base archetype values
+        val resetRun = engine.createInitialState(rangerCharacter, 800f, 800f)
+        assertEquals(1, resetRun.level)
+        assertEquals(0, resetRun.xp)
+        assertEquals(0, resetRun.helmLevel)
+        assertEquals(0, resetRun.chestplateLevel)
+        assertEquals(0, resetRun.legwareLevel)
+        assertEquals(0, resetRun.player.damageReduction)
+        assertEquals(CharacterArchetype.CYBER_RANGER.baseDamage, resetRun.player.attackDamage)
+        assertEquals(CharacterArchetype.CYBER_RANGER.baseSpeed, resetRun.player.moveSpeed)
     }
 
     @Test

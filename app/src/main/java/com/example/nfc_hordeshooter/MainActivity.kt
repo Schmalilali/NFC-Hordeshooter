@@ -19,6 +19,7 @@ import com.example.nfc_hordeshooter.nfc.NfcTagReader
 import com.example.nfc_hordeshooter.nfc.NfcTagWriter
 import com.example.nfc_hordeshooter.nfc.NfcWriteResult
 import com.example.nfc_hordeshooter.ui.screens.GameScreen
+import com.example.nfc_hordeshooter.ui.screens.HighscoreSaveState
 import com.example.nfc_hordeshooter.ui.screens.ScanScreen
 import com.example.nfc_hordeshooter.ui.state.CharacterCreatorState
 import com.example.nfc_hordeshooter.ui.state.NfcScanStatus
@@ -50,7 +51,8 @@ class MainActivity : ComponentActivity() {
 
     private var scanUiState by mutableStateOf(ScanUiState())
     private var activeCharacter by mutableStateOf<TagCharacter?>(null)
-    private var pendingHighscoreSave by mutableStateOf(false)
+    private var pendingHighscoreTarget by mutableStateOf<Int?>(null)
+    private var highscoreSaveState by mutableStateOf(HighscoreSaveState.NONE)
     private var highscoreSaveStatus by mutableStateOf<String?>(null)
 
     @Volatile
@@ -130,18 +132,37 @@ class MainActivity : ComponentActivity() {
                         onCreatorNameChanged = ::updateCreatorName,
                         onConfirmOverwrite = ::confirmCreatorOverwrite,
                         onCancelOverwrite = ::cancelCreatorOverwrite,
-                        onOpenNfcSettings = ::openNfcSettings
+                        onOpenNfcSettings = ::openNfcSettings,
+                        onSelectTestCharacter = if (BuildConfig.ALLOW_DEMO_CHARACTER_PICKER) {
+                            { archetype ->
+                                val demoCharacter = TagCharacter(
+                                    tagUidHex = null,
+                                    archetype = archetype,
+                                    name = "${archetype.displayName} (Test)",
+                                    highscore = 0,
+                                    isWritable = false
+                                )
+                                scanUiState = scanUiState.copy(
+                                    scanStatus = NfcScanStatus.TAG_SCANNED,
+                                    scannedCharacter = demoCharacter,
+                                    statusDetail = "Demo test character loaded (no NFC tag)."
+                                )
+                            }
+                        } else {
+                            null
+                        }
                     )
                 } else {
                     GameScreen(
                         character = currentActive,
-                        pendingHighscoreSave = pendingHighscoreSave,
+                        highscoreSaveState = highscoreSaveState,
                         highscoreSaveStatus = highscoreSaveStatus,
                         onRunEnded = { runScore ->
                             handleRunEnded(currentActive, runScore)
                         },
                         onRestartRun = {
-                            pendingHighscoreSave = false
+                            pendingHighscoreTarget = null
+                            highscoreSaveState = HighscoreSaveState.NONE
                             highscoreSaveStatus = null
                             syncReaderRouteAndMode()
                         },
@@ -155,6 +176,14 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshNfcAvailability()
+        if (activeCharacter != null &&
+            pendingHighscoreTarget != null &&
+            nfcAdapter?.isEnabled == true &&
+            highscoreSaveState == HighscoreSaveState.ERROR
+        ) {
+            highscoreSaveState = HighscoreSaveState.PENDING
+            highscoreSaveStatus = "Hold your NFC tag to the device to save ($pendingHighscoreTarget)"
+        }
         syncReaderRouteAndMode()
     }
 
@@ -176,7 +205,8 @@ class MainActivity : ComponentActivity() {
         outState.putString(KEY_CREATOR_NAME, scanUiState.creatorState.characterName)
         saveTagCharacter(outState, PREFIX_SCANNED, scanUiState.scannedCharacter)
         saveTagCharacter(outState, PREFIX_ACTIVE, activeCharacter)
-        outState.putBoolean(KEY_PENDING_HIGHSCORE_SAVE, pendingHighscoreSave)
+        outState.putInt(KEY_PENDING_HIGHSCORE_TARGET, pendingHighscoreTarget ?: -1)
+        outState.putString(KEY_HIGHSCORE_SAVE_STATE, highscoreSaveState.name)
         outState.putString(KEY_HIGHSCORE_SAVE_STATUS, highscoreSaveStatus)
     }
 
@@ -194,7 +224,11 @@ class MainActivity : ComponentActivity() {
 
         val restoredScanned = restoreTagCharacter(savedInstanceState, PREFIX_SCANNED)
         activeCharacter = restoreTagCharacter(savedInstanceState, PREFIX_ACTIVE)
-        pendingHighscoreSave = savedInstanceState.getBoolean(KEY_PENDING_HIGHSCORE_SAVE, false)
+        val savedTarget = savedInstanceState.getInt(KEY_PENDING_HIGHSCORE_TARGET, -1)
+        pendingHighscoreTarget = savedTarget.takeIf { it >= 0 }
+        highscoreSaveState = savedInstanceState.getString(KEY_HIGHSCORE_SAVE_STATE)
+            ?.let { name -> HighscoreSaveState.entries.firstOrNull { it.name == name } }
+            ?: HighscoreSaveState.NONE
         highscoreSaveStatus = savedInstanceState.getString(KEY_HIGHSCORE_SAVE_STATUS)
 
         scanUiState = ScanUiState(
@@ -242,34 +276,51 @@ class MainActivity : ComponentActivity() {
 
     private fun startGameWithCharacter(character: TagCharacter) {
         activeCharacter = character
-        pendingHighscoreSave = false
+        pendingHighscoreTarget = null
+        highscoreSaveState = HighscoreSaveState.NONE
         highscoreSaveStatus = null
         syncReaderRouteAndMode()
     }
 
     private fun handleRunEnded(current: TagCharacter, runScore: Int) {
-        if (runScore > current.highscore) {
+        if (runScore <= current.highscore) {
+            pendingHighscoreTarget = null
+            highscoreSaveState = HighscoreSaveState.NONE
+            highscoreSaveStatus = null
+        } else if (current.tagUidHex == null && !current.isWritable) {
+            // Tagless demo character: update session highscore only without treating as a locked tag error.
             val updated = current.copy(highscore = runScore)
             activeCharacter = updated
             scanUiState = scanUiState.copy(scannedCharacter = updated)
-
-            if (updated.isWritable) {
-                pendingHighscoreSave = true
-                highscoreSaveStatus = null
-            } else {
-                pendingHighscoreSave = false
-                highscoreSaveStatus = "Tag is not writable — highscore could not be saved."
-            }
+            pendingHighscoreTarget = null
+            highscoreSaveState = HighscoreSaveState.INFO
+            highscoreSaveStatus = "Demo character (no NFC tag) — highscore kept for this session only."
+        } else if (!current.isWritable) {
+            pendingHighscoreTarget = null
+            highscoreSaveState = HighscoreSaveState.ERROR
+            highscoreSaveStatus = "Tag is not writable — highscore could not be saved."
         } else {
-            pendingHighscoreSave = false
-            highscoreSaveStatus = null
+            val adapter = nfcAdapter
+            pendingHighscoreTarget = runScore
+            if (adapter == null || !adapter.isEnabled) {
+                highscoreSaveState = HighscoreSaveState.ERROR
+                highscoreSaveStatus = if (adapter == null) {
+                    "NFC is not supported — highscore could not be saved to tag."
+                } else {
+                    "NFC is disabled — enable NFC and hold your tag to save ($runScore)."
+                }
+            } else {
+                highscoreSaveState = HighscoreSaveState.PENDING
+                highscoreSaveStatus = "Hold your NFC tag to the device to save ($runScore)"
+            }
         }
         syncReaderRouteAndMode()
     }
 
     private fun returnToScanner() {
         activeCharacter = null
-        pendingHighscoreSave = false
+        pendingHighscoreTarget = null
+        highscoreSaveState = HighscoreSaveState.NONE
         highscoreSaveStatus = null
         refreshNfcAvailability()
         syncReaderRouteAndMode()
@@ -375,9 +426,10 @@ class MainActivity : ComponentActivity() {
     private fun computeDesiredReaderRoute(): ReaderRoute {
         val currentActive = activeCharacter
         if (currentActive != null) {
-            return if (pendingHighscoreSave) {
+            val targetScore = pendingHighscoreTarget
+            return if (targetScore != null && targetScore > currentActive.highscore) {
                 ReaderRoute.UpdateHighscore(
-                    character = currentActive,
+                    character = currentActive.copy(highscore = targetScore),
                     expectedTagUidHex = currentActive.tagUidHex
                 )
             } else {
@@ -444,7 +496,8 @@ class MainActivity : ComponentActivity() {
         val result = nfcTagReader.readIntent(intent) ?: return
         if (activeCharacter != null) {
             activeCharacter = null
-            pendingHighscoreSave = false
+            pendingHighscoreTarget = null
+            highscoreSaveState = HighscoreSaveState.NONE
             highscoreSaveStatus = null
         }
         scanUiState = scanUiState.copy(mode = ScannerMode.SCAN)
@@ -535,30 +588,36 @@ class MainActivity : ComponentActivity() {
             is NfcWriteResult.Success -> {
                 activeCharacter = result.character
                 scanUiState = scanUiState.copy(scannedCharacter = result.character)
-                pendingHighscoreSave = false
+                pendingHighscoreTarget = null
+                highscoreSaveState = HighscoreSaveState.SAVED
                 highscoreSaveStatus = "New highscore (${result.character.highscore}) saved to NFC tag."
             }
 
             is NfcWriteResult.WrongTag -> {
+                highscoreSaveState = HighscoreSaveState.ERROR
                 highscoreSaveStatus = "Wrong NFC tag! Hold '${activeCharacter?.name}' to save."
             }
 
             NfcWriteResult.TagReadOnly -> {
-                pendingHighscoreSave = false
+                pendingHighscoreTarget = null
+                highscoreSaveState = HighscoreSaveState.ERROR
                 highscoreSaveStatus = "Tag is not writable."
             }
 
             is NfcWriteResult.InsufficientCapacity -> {
-                pendingHighscoreSave = false
+                pendingHighscoreTarget = null
+                highscoreSaveState = HighscoreSaveState.ERROR
                 highscoreSaveStatus = "Tag capacity too small (${result.requiredBytes}/${result.maxBytes} bytes)."
             }
 
             NfcWriteResult.UnsupportedTag -> {
-                pendingHighscoreSave = false
+                pendingHighscoreTarget = null
+                highscoreSaveState = HighscoreSaveState.ERROR
                 highscoreSaveStatus = "Unsupported NFC tag."
             }
 
             is NfcWriteResult.WriteInterrupted -> {
+                highscoreSaveState = HighscoreSaveState.ERROR
                 highscoreSaveStatus = result.message
             }
 
@@ -596,7 +655,8 @@ class MainActivity : ComponentActivity() {
         private const val KEY_CREATOR_NAME = "key_creator_name"
         private const val PREFIX_SCANNED = "scanned_char"
         private const val PREFIX_ACTIVE = "active_char"
-        private const val KEY_PENDING_HIGHSCORE_SAVE = "key_pending_highscore_save"
+        private const val KEY_PENDING_HIGHSCORE_TARGET = "key_pending_highscore_target"
+        private const val KEY_HIGHSCORE_SAVE_STATE = "key_highscore_save_state"
         private const val KEY_HIGHSCORE_SAVE_STATUS = "key_highscore_save_status"
     }
 }

@@ -65,7 +65,8 @@ fun ScanScreen(
     onConfirmOverwrite: () -> Unit,
     onCancelOverwrite: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenNfcSettings: () -> Unit = {}
+    onOpenNfcSettings: () -> Unit = {},
+    onSelectTestCharacter: ((CharacterArchetype) -> Unit)? = null
 ) {
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -82,7 +83,8 @@ fun ScanScreen(
                     uiState = uiState,
                     onStartGame = onStartGame,
                     onOpenCreator = onOpenCreator,
-                    onOpenNfcSettings = onOpenNfcSettings
+                    onOpenNfcSettings = onOpenNfcSettings,
+                    onSelectTestCharacter = onSelectTestCharacter
                 )
             } else {
                 CharacterCreatorContent(
@@ -105,7 +107,8 @@ private fun ScanModeContent(
     uiState: ScanUiState,
     onStartGame: (TagCharacter) -> Unit,
     onOpenCreator: () -> Unit,
-    onOpenNfcSettings: () -> Unit
+    onOpenNfcSettings: () -> Unit,
+    onSelectTestCharacter: ((CharacterArchetype) -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -157,6 +160,13 @@ private fun ScanModeContent(
             )
 
             ScannedCharacterCard(character = uiState.scannedCharacter)
+
+            if (onSelectTestCharacter != null) {
+                DemoTestCharacterPickerCard(
+                    selectedArchetype = uiState.scannedCharacter?.archetype,
+                    onSelectTestCharacter = onSelectTestCharacter
+                )
+            }
         }
 
         Column(
@@ -576,6 +586,78 @@ private fun CharacterCreatorContent(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(12.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DemoTestCharacterPickerCard(
+    selectedArchetype: CharacterArchetype?,
+    onSelectTestCharacter: (CharacterArchetype) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "DEBUG TEST CHARACTERS (NO NFC)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CharacterArchetype.entries.forEach { archetype ->
+                    val isSelected = archetype == selectedArchetype
+                    val accent = Color(archetype.accentColorArgb)
+
+                    Surface(
+                        onClick = { onSelectTestCharacter(archetype) },
+                        modifier = Modifier.weight(1f),
+                        shape = MaterialTheme.shapes.small,
+                        color = if (isSelected) {
+                            accent.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) accent else Color.Transparent
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(archetype.spriteRes()),
+                                contentDescription = archetype.displayName,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Text(
+                                text = archetype.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "HP ${archetype.baseHp} · DMG ${archetype.baseDamage}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
         }
     }

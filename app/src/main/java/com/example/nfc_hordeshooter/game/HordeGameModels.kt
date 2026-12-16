@@ -57,6 +57,7 @@ data class PlayerEntity(
     val radius: Float = 26f,
     val hp: Int,
     val maxHp: Int,
+    val damageReduction: Int = 0,
     val moveSpeed: Float,
     val attackRadius: Float,
     val attackDamage: Int,
@@ -64,6 +65,15 @@ data class PlayerEntity(
     val attackTimerSec: Float = 0f,
     val invulnerabilityTimerSec: Float = 0f
 )
+
+/**
+ * Rüstungsslots für das temporäre In-Round-Leveling (wird am Run-Ende zurückgesetzt).
+ */
+enum class RunArmorSlot(val label: String) {
+    HELMET("Helmet"),
+    CHESTPLATE("Chestplate"),
+    LEGWARE("Legware")
+}
 
 /**
  * Pfeil-/Projektil-Entität des Cyber Rangers.
@@ -114,6 +124,7 @@ data class EnemyEntity(
     val moveSpeed: Float = 135f,
     val contactDamage: Int = 15,
     val scoreValue: Int = 25,
+    val xpValue: Int = 10,
     val dashPhase: DashPhase = DashPhase.CHASING,
     val dashTimerSec: Float = 0f,
     val dashCooldownSec: Float = 0f,
@@ -174,9 +185,25 @@ data class HordeGameState(
     val attackEffect: AttackEffect? = null,
     val score: Int = 0,
     val kills: Int = 0,
+    val level: Int = 1,
+    val xp: Int = 0,
+    val xpToNextLevel: Int = 30,
+    val pendingLevelUp: Boolean = false,
+    val helmLevel: Int = 0,
+    val chestplateLevel: Int = 0,
+    val legwareLevel: Int = 0,
     val elapsedSec: Float = 0f,
     val spawnTimerSec: Float = 0.6f,
     val nextEnemyId: Long = 1L,
     val nextProjectileId: Long = 1L,
     val isGameOver: Boolean = false
-)
+) {
+    val xpProgress: Float
+        get() = if (xpToNextLevel > 0) (xp.toFloat() / xpToNextLevel.toFloat()).coerceIn(0f, 1f) else 0f
+
+    fun armorLevel(slot: RunArmorSlot): Int = when (slot) {
+        RunArmorSlot.HELMET -> helmLevel
+        RunArmorSlot.CHESTPLATE -> chestplateLevel
+        RunArmorSlot.LEGWARE -> legwareLevel
+    }
+}
