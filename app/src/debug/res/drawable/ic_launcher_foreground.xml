@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Warm NFC arcs (shifted slightly up to leave room for DBG pill) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M67,33 C73,38 76,44 76,50 C76,56 73,61 67,66"
+        android:strokeWidth="3.0"
+        android:strokeColor="#FFE082"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M61,39 C65,43 67,46.5 67,50 C67,53.5 65,57 61,61"
+        android:strokeWidth="3.0"
+        android:strokeColor="#FFB74D"
+        android:strokeLineCap="round" />
+
+    <!-- Stylized character emblem in warm amber/gold -->
+    <path
+        android:fillColor="#B25900"
+        android:strokeColor="#FFE0B2"
+        android:strokeWidth="1.5"
+        android:pathData="M31,56 C31,46 37,40 46,40 C55,40 60,46 60,56 C60,62 54,66 46,66 C38,66 31,62 31,56 Z" />
+
+    <path
+        android:fillColor="#FFB74D"
+        android:strokeColor="#FFF8E1"
+        android:strokeWidth="1.3"
+        android:pathData="M43,27 L49,27 L51,37 L41,37 Z" />
+
+    <path
+        android:fillColor="#FF9800"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.7"
+        android:pathData="M46,35 A10,10 0,1 1,45.99,35 Z" />
+
+    <path
+        android:fillColor="#3A1C0A"
+        android:pathData="M39,42 C41,39 51,39 53,42 L51,46 C47.5,45 44.5,45 41,46 Z" />
+
+    <!-- DBG pill badge inside safe zone -->
+    <path
+        android:fillColor="#D32F2F"
+        android:strokeColor="#FFE0B2"
+        android:strokeWidth="1.4"
+        android:pathData="M37,69 H71 A4,4 0,0 1,75 73 V77 A4,4 0,0 1,71 81 H37 A4,4 0,0 1,33 77 V73 A4,4 0,0 1,37 69 Z" />
+
+    <!-- D -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M41,72 V78 M41,72 H44 C46.5,72 47,73.5 47,75 C47,76.5 46.5,78 44,78 H41"
+        android:strokeWidth="1.7"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- B -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M51,72 V78 M51,72 H54.5 C56,72 56.5,72.7 56.5,73.5 C56.5,74.3 56,75 54.5,75 H51 M54.5,75 C56.2,75 56.8,75.7 56.8,76.5 C56.8,77.3 56.2,78 54.5,78 H51"
+        android:strokeWidth="1.7"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- G -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M67,73 C66,72 64.5,72 63,72 C61.5,72 61,73.3 61,75 C61,76.7 61.5,78 63.5,78 C65.5,78 67,77 67,75.5 H64.5"
+        android:strokeWidth="1.7"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

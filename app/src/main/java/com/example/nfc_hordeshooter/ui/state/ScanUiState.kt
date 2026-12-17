@@ -9,7 +9,8 @@ import com.example.nfc_hordeshooter.nfc.NfcTagCodec
  */
 enum class ScannerMode {
     SCAN,
-    CREATE
+    CREATE,
+    DELETE
 }
 
 /**
@@ -71,6 +72,21 @@ data class CharacterCreatorState(
 }
 
 /**
+ * Zustand für das Löschen gespeicherter Daten auf einem NFC-Tag.
+ */
+data class TagDeleteState(
+    val pendingTagUidHex: String? = null,
+    val confirmCharacter: TagCharacter? = null,
+    val confirmUnknownData: Boolean = false,
+    val allowErase: Boolean = false,
+    val feedbackMessage: String? = null,
+    val isFeedbackError: Boolean = false
+) {
+    val awaitingConfirmation: Boolean
+        get() = confirmCharacter != null || confirmUnknownData
+}
+
+/**
  * Unveränderlicher UI-Zustand für [com.example.nfc_hordeshooter.ui.screens.ScanScreen].
  */
 data class ScanUiState(
@@ -78,6 +94,7 @@ data class ScanUiState(
     val scanStatus: NfcScanStatus = NfcScanStatus.WAITING_FOR_TAG,
     val scannedCharacter: TagCharacter? = null,
     val creatorState: CharacterCreatorState = CharacterCreatorState(),
+    val deleteState: TagDeleteState = TagDeleteState(),
     val statusDetail: String? = null
 ) {
     val canStartGame: Boolean

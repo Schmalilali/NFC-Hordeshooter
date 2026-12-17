@@ -8,8 +8,8 @@ plugins {
 // - MINOR: increment for major version/feature changes
 // - PATCH: increment for gameplay changes and fixes
 val appVersionMajor = 0
-val appVersionMinor = 2
-val appVersionPatch = 0
+val appVersionMinor = 3
+val appVersionPatch = 1
 val appVersionSuffix = "-alpha"
 val appVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch$appVersionSuffix"
 val appVersionCode = appVersionMajor * 10_000 + appVersionMinor * 100 + appVersionPatch
@@ -32,13 +32,18 @@ android {
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "ALLOW_DEMO_CHARACTER_PICKER", "false")
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "ALLOW_DEMO_CHARACTER_PICKER", "true")
+        }
         release {
+            signingConfig = signingConfigs.getByName("debug")
             optimization {
                 enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
         }
     }
@@ -48,6 +53,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
