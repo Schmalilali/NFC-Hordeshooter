@@ -45,7 +45,6 @@ import com.example.nfc_hordeshooter.ui.state.CharacterCreatorState
 import com.example.nfc_hordeshooter.ui.state.NfcScanStatus
 import com.example.nfc_hordeshooter.ui.state.ScanUiState
 import com.example.nfc_hordeshooter.ui.state.ScannerMode
-import com.example.nfc_hordeshooter.ui.state.TagDeleteState
 import com.example.nfc_hordeshooter.ui.theme.NfcHordeshooterTheme
 
 /**
@@ -66,13 +65,7 @@ fun ScanScreen(
     onConfirmOverwrite: () -> Unit,
     onCancelOverwrite: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenDelete: () -> Unit = {},
-    onCloseDelete: () -> Unit = {},
-    onConfirmDelete: () -> Unit = {},
-    onCancelDelete: () -> Unit = {},
-    onOpenNfcSettings: () -> Unit = {},
-    onSelectTestCharacter: ((CharacterArchetype) -> Unit)? = null,
-    onClearTestCharacter: (() -> Unit)? = null
+    onOpenNfcSettings: () -> Unit = {}
 ) {
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -84,42 +77,24 @@ fun ScanScreen(
                 .systemBarsPadding(),
             contentAlignment = Alignment.TopCenter
         ) {
-            when (uiState.mode) {
-                ScannerMode.SCAN -> {
-                    ScanModeContent(
-                        uiState = uiState,
-                        onStartGame = onStartGame,
-                        onOpenCreator = onOpenCreator,
-                        onOpenDelete = onOpenDelete,
-                        onOpenNfcSettings = onOpenNfcSettings,
-                        onSelectTestCharacter = onSelectTestCharacter,
-                        onClearTestCharacter = onClearTestCharacter
-                    )
-                }
-
-                ScannerMode.CREATE -> {
-                    CharacterCreatorContent(
-                        scanStatus = uiState.scanStatus,
-                        creatorState = uiState.creatorState,
-                        onCloseCreator = onCloseCreator,
-                        onSelectArchetype = onSelectCreatorArchetype,
-                        onNameChanged = onCreatorNameChanged,
-                        onConfirmOverwrite = onConfirmOverwrite,
-                        onCancelOverwrite = onCancelOverwrite,
-                        onOpenNfcSettings = onOpenNfcSettings
-                    )
-                }
-
-                ScannerMode.DELETE -> {
-                    TagDeleteContent(
-                        scanStatus = uiState.scanStatus,
-                        deleteState = uiState.deleteState,
-                        onCloseDelete = onCloseDelete,
-                        onConfirmDelete = onConfirmDelete,
-                        onCancelDelete = onCancelDelete,
-                        onOpenNfcSettings = onOpenNfcSettings
-                    )
-                }
+            if (uiState.mode == ScannerMode.SCAN) {
+                ScanModeContent(
+                    uiState = uiState,
+                    onStartGame = onStartGame,
+                    onOpenCreator = onOpenCreator,
+                    onOpenNfcSettings = onOpenNfcSettings
+                )
+            } else {
+                CharacterCreatorContent(
+                    scanStatus = uiState.scanStatus,
+                    creatorState = uiState.creatorState,
+                    onCloseCreator = onCloseCreator,
+                    onSelectArchetype = onSelectCreatorArchetype,
+                    onNameChanged = onCreatorNameChanged,
+                    onConfirmOverwrite = onConfirmOverwrite,
+                    onCancelOverwrite = onCancelOverwrite,
+                    onOpenNfcSettings = onOpenNfcSettings
+                )
             }
         }
     }
@@ -130,10 +105,7 @@ private fun ScanModeContent(
     uiState: ScanUiState,
     onStartGame: (TagCharacter) -> Unit,
     onOpenCreator: () -> Unit,
-    onOpenDelete: () -> Unit,
-    onOpenNfcSettings: () -> Unit,
-    onSelectTestCharacter: ((CharacterArchetype) -> Unit)? = null,
-    onClearTestCharacter: (() -> Unit)? = null
+    onOpenNfcSettings: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -148,36 +120,32 @@ private fun ScanModeContent(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "NFC Hordeshooter",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "Scan your NFC character tag to play.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedButton(
-                    onClick = onOpenCreator,
-                    modifier = Modifier.weight(1f)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(text = "Create Tag")
+                    Text(
+                        text = "NFC Hordeshooter",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Scan your NFC character tag to play.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
-                OutlinedButton(
-                    onClick = onOpenDelete,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(text = "Delete Tag Data")
+                Spacer(modifier = Modifier.width(8.dp))
+
+                OutlinedButton(onClick = onOpenCreator) {
+                    Text(text = "Create Tag")
                 }
             }
 
@@ -189,17 +157,6 @@ private fun ScanModeContent(
             )
 
             ScannedCharacterCard(character = uiState.scannedCharacter)
-
-            if (onSelectTestCharacter != null) {
-                val isTestCharacterLoaded = uiState.scannedCharacter != null &&
-                    uiState.scannedCharacter.tagUidHex == null
-                DemoTestCharacterPickerCard(
-                    selectedArchetype = uiState.scannedCharacter?.archetype,
-                    isTestCharacterLoaded = isTestCharacterLoaded,
-                    onSelectTestCharacter = onSelectTestCharacter,
-                    onClearTestCharacter = onClearTestCharacter
-                )
-            }
         }
 
         Column(
@@ -619,236 +576,6 @@ private fun CharacterCreatorContent(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(12.dp)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TagDeleteContent(
-    scanStatus: NfcScanStatus,
-    deleteState: TagDeleteState,
-    onCloseDelete: () -> Unit,
-    onConfirmDelete: () -> Unit,
-    onCancelDelete: () -> Unit,
-    onOpenNfcSettings: () -> Unit
-) {
-    val nfcReady = scanStatus != NfcScanStatus.NFC_DISABLED && scanStatus != NfcScanStatus.NFC_UNSUPPORTED
-
-    Column(
-        modifier = Modifier
-            .widthIn(max = 600.dp)
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Delete Tag Data",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            TextButton(onClick = onCloseDelete) {
-                Text(text = "Back to Scanner")
-            }
-        }
-
-        if (deleteState.awaitingConfirmation) {
-            val targetChar = deleteState.confirmCharacter
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer
-                )
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    val confirmText = if (targetChar != null) {
-                        "Delete '${targetChar.name}' (${targetChar.archetype.displayName}, Highscore: ${targetChar.highscore}) from this NFC tag? This cannot be undone."
-                    } else {
-                        "This NFC tag contains non-game data. Erase all saved NDEF data on this tag?"
-                    }
-
-                    Text(
-                        text = confirmText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onCancelDelete,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Cancel")
-                        }
-                        Button(
-                            onClick = onConfirmDelete,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Confirm Delete")
-                        }
-                    }
-                }
-            }
-        } else {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val promptText = when {
-                        scanStatus == NfcScanStatus.NFC_UNSUPPORTED ->
-                            "NFC is not supported on this device."
-                        scanStatus == NfcScanStatus.NFC_DISABLED ->
-                            "Enable NFC in Android settings to delete saved tag data."
-                        deleteState.allowErase ->
-                            "Deletion confirmed — hold the same NFC tag to the back of the device to erase it."
-                        else ->
-                            "Hold the NFC tag whose saved character and highscore you want to delete to the back of the device."
-                    }
-
-                    Text(
-                        text = promptText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (nfcReady) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (deleteState.allowErase && nfcReady) {
-                            MaterialTheme.colorScheme.error
-                        } else if (nfcReady) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-
-                    if (scanStatus == NfcScanStatus.NFC_DISABLED) {
-                        OutlinedButton(onClick = onOpenNfcSettings) {
-                            Text("Open NFC Settings")
-                        }
-                    }
-                }
-            }
-        }
-
-        if (!deleteState.feedbackMessage.isNullOrBlank()) {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = deleteState.feedbackMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (deleteState.isFeedbackError) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DemoTestCharacterPickerCard(
-    selectedArchetype: CharacterArchetype?,
-    isTestCharacterLoaded: Boolean,
-    onSelectTestCharacter: (CharacterArchetype) -> Unit,
-    onClearTestCharacter: (() -> Unit)?
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "DEBUG CHARACTERS (NO NFC)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                if (isTestCharacterLoaded && onClearTestCharacter != null) {
-                    TextButton(onClick = onClearTestCharacter) {
-                        Text(text = "Delete Test Data")
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CharacterArchetype.entries.forEach { archetype ->
-                    val isSelected = archetype == selectedArchetype
-                    val accent = Color(archetype.accentColorArgb)
-
-                    Surface(
-                        onClick = { onSelectTestCharacter(archetype) },
-                        modifier = Modifier.weight(1f),
-                        shape = MaterialTheme.shapes.small,
-                        color = if (isSelected) {
-                            accent.copy(alpha = 0.16f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        border = BorderStroke(
-                            width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) accent else Color.Transparent
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(archetype.spriteRes()),
-                                contentDescription = archetype.displayName,
-                                modifier = Modifier.size(32.dp)
-                            )
-                            Text(
-                                text = archetype.displayName,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "HP ${archetype.baseHp} · DMG ${archetype.baseDamage}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
             }
         }
     }
