@@ -23,6 +23,23 @@ sealed interface NfcWriteResult {
 }
 
 /**
+ * Ergebnis beim Löschen gespeicherter Daten auf einem NFC-Tag.
+ */
+sealed interface NfcEraseResult {
+    data class Success(val tagUidHex: String?) : NfcEraseResult
+    data class ConfirmRequired(
+        val tagUidHex: String?,
+        val existingCharacter: TagCharacter?,
+        val hasUnknownData: Boolean
+    ) : NfcEraseResult
+    data object AlreadyBlank : NfcEraseResult
+    data class WrongTag(val expectedUidHex: String, val actualUidHex: String?) : NfcEraseResult
+    data object TagReadOnly : NfcEraseResult
+    data object UnsupportedTag : NfcEraseResult
+    data class EraseInterrupted(val message: String) : NfcEraseResult
+}
+
+/**
  * Schreibt [TagCharacter]-Daten als kompakten NDEF-Text-Record auf beschreibbare NFC-Tags
  * (`Ndef` und `NdefFormatable`).
  *
@@ -123,7 +140,7 @@ class NfcTagWriter(
 
     /**
      * Aktualisiert den Highscore eines bestehenden Charakters auf dem passenden NFC-Tag.
-     * Prüft über [expectedTagUidHex], dass kein fremder Tag überschrieben wird.
+     * Prüft fail-closed über [expectedTagUidHex], dass kein fremder Tag überschrieben wird.
      */
     fun updateHighscore(
         tag: Tag,
@@ -131,9 +148,9 @@ class NfcTagWriter(
         expectedTagUidHex: String?
     ): NfcWriteResult {
         val actualUidHex = NfcTagReader.formatTagId(tag.id)
-        if (expectedTagUidHex != null && actualUidHex != expectedTagUidHex) {
+        if (!isExpectedTagUid(expectedTagUidHex, actualUidHex)) {
             return NfcWriteResult.WrongTag(
-                expectedUidHex = expectedTagUidHex,
+                expectedUidHex = expectedTagUidHex.orEmpty(),
                 actualUidHex = actualUidHex
             )
         }
@@ -171,6 +188,107 @@ class NfcTagWriter(
                 // Schließen darf keinen Absturz verursachen.
             }
         }
+    }
+
+    /**
+     * Löscht gespeicherte Charakter-/NDEF-Daten auf einem beschreibbaren NFC-Tag,
+     * indem eine leere NDEF-Nachricht (`TNF_EMPTY`) geschrieben wird.
+     *
+     * Ist [allowErase] `false`, werden vorhandene Daten zuerst gelesen und als
+     * [NfcEraseResult.ConfirmRequired] zur Bestätigung zurückgegeben.
+     */
+    fun eraseTag(
+        tag: Tag,
+        expectedTagUidHex: String? = null,
+        allowErase: Boolean
+    ): NfcEraseResult {
+        val actualUidHex = NfcTagReader.formatTagId(tag.id)
+        if (allowErase && expectedTagUidHex != null && actualUidHex != expectedTagUidHex) {
+            return NfcEraseResult.WrongTag(
+                expectedUidHex = expectedTagUidHex,
+                actualUidHex = actualUidHex
+            )
+        }
+
+        val ndef = Ndef.get(tag)
+        if (ndef == null) {
+            return if (NdefFormatable.get(tag) != null) {
+                NfcEraseResult.AlreadyBlank
+            } else {
+                NfcEraseResult.UnsupportedTag
+            }
+        }
+
+        if (!ndef.isWritable) {
+            return NfcEraseResult.TagReadOnly
+        }
+
+        return try {
+            ndef.connect()
+            val existingMessage = ndef.ndefMessage
+            if (isMessageBlank(existingMessage)) {
+                return NfcEraseResult.AlreadyBlank
+            }
+
+            if (!allowErase && existingMessage != null) {
+                val existingTexts = tagReader.extractTextsFromMessage(existingMessage)
+                val decoded = tagReader.decodeFirstCharacter(
+                    ndefTexts = existingTexts,
+                    tagUidHex = actualUidHex,
+                    isWritable = true
+                )
+                return when (decoded) {
+                    is NfcReadResult.Success -> NfcEraseResult.ConfirmRequired(
+                        tagUidHex = actualUidHex,
+                        existingCharacter = decoded.character,
+                        hasUnknownData = false
+                    )
+
+                    else -> NfcEraseResult.ConfirmRequired(
+                        tagUidHex = actualUidHex,
+                        existingCharacter = null,
+                        hasUnknownData = true
+                    )
+                }
+            }
+
+            ndef.writeNdefMessage(buildEmptyNdefMessage())
+            NfcEraseResult.Success(tagUidHex = actualUidHex)
+        } catch (_: IOException) {
+            NfcEraseResult.EraseInterrupted("Löschvorgang unterbrochen – Tag bitte kurz ruhig halten.")
+        } catch (_: FormatException) {
+            NfcEraseResult.EraseInterrupted("NFC-Tag konnte nicht gelöscht werden (Formatfehler).")
+        } catch (_: SecurityException) {
+            NfcEraseResult.EraseInterrupted("NFC-Schreibzugriff wurde unterbrochen.")
+        } finally {
+            try {
+                ndef.close()
+            } catch (_: IOException) {
+                // Schließen darf keinen Absturz verursachen.
+            }
+        }
+    }
+
+    internal fun isExpectedTagUid(expectedTagUidHex: String?, actualUidHex: String?): Boolean {
+        return !expectedTagUidHex.isNullOrBlank() && actualUidHex == expectedTagUidHex
+    }
+
+    internal fun buildEmptyNdefMessage(): NdefMessage {
+        return NdefMessage(
+            arrayOf(
+                NdefRecord(
+                    NdefRecord.TNF_EMPTY,
+                    ByteArray(0),
+                    ByteArray(0),
+                    ByteArray(0)
+                )
+            )
+        )
+    }
+
+    internal fun isMessageBlank(message: NdefMessage?): Boolean {
+        if (message == null || message.records.isEmpty()) return true
+        return message.records.all { it.tnf == NdefRecord.TNF_EMPTY }
     }
 
     private fun buildNdefMessage(character: TagCharacter): NdefMessage {

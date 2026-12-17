@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.nfc_hordeshooter.data.CharacterArchetype
 import com.example.nfc_hordeshooter.data.TagCharacter
+import com.example.nfc_hordeshooter.nfc.NfcEraseResult
 import com.example.nfc_hordeshooter.nfc.NfcReadResult
 import com.example.nfc_hordeshooter.nfc.NfcTagReader
 import com.example.nfc_hordeshooter.nfc.NfcTagWriter
@@ -25,6 +26,7 @@ import com.example.nfc_hordeshooter.ui.state.CharacterCreatorState
 import com.example.nfc_hordeshooter.ui.state.NfcScanStatus
 import com.example.nfc_hordeshooter.ui.state.ScanUiState
 import com.example.nfc_hordeshooter.ui.state.ScannerMode
+import com.example.nfc_hordeshooter.ui.state.TagDeleteState
 import com.example.nfc_hordeshooter.ui.theme.NfcHordeshooterTheme
 
 /**
@@ -41,6 +43,7 @@ class MainActivity : ComponentActivity() {
     private sealed interface ReaderRoute {
         data object Scan : ReaderRoute
         data class Create(val character: TagCharacter, val allowOverwrite: Boolean) : ReaderRoute
+        data class Delete(val expectedTagUidHex: String?, val allowErase: Boolean) : ReaderRoute
         data class UpdateHighscore(val character: TagCharacter, val expectedTagUidHex: String?) : ReaderRoute
         data object Disabled : ReaderRoute
     }
@@ -76,8 +79,21 @@ class MainActivity : ComponentActivity() {
                     allowOverwrite = route.allowOverwrite
                 )
                 runOnUiThread {
-                    if (!isFinishing && !isDestroyed && scanUiState.mode == ScannerMode.CREATE) {
+                    if (!isFinishing && !isDestroyed && currentReaderRoute == route) {
                         applyCreateWriteResult(result)
+                    }
+                }
+            }
+
+            is ReaderRoute.Delete -> {
+                val result = nfcTagWriter.eraseTag(
+                    tag = tag,
+                    expectedTagUidHex = route.expectedTagUidHex,
+                    allowErase = route.allowErase
+                )
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && currentReaderRoute == route) {
+                        applyDeleteResult(result)
                     }
                 }
             }
@@ -89,7 +105,7 @@ class MainActivity : ComponentActivity() {
                     expectedTagUidHex = route.expectedTagUidHex
                 )
                 runOnUiThread {
-                    if (!isFinishing && !isDestroyed && activeCharacter != null) {
+                    if (!isFinishing && !isDestroyed && currentReaderRoute == route) {
                         applyHighscoreWriteResult(result)
                     }
                 }
@@ -114,11 +130,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             NfcHordeshooterTheme {
                 val currentActive = activeCharacter
-                BackHandler(enabled = currentActive != null || scanUiState.mode == ScannerMode.CREATE) {
+                BackHandler(enabled = currentActive != null || scanUiState.mode != ScannerMode.SCAN) {
                     if (currentActive != null) {
                         returnToScanner()
                     } else if (scanUiState.mode == ScannerMode.CREATE) {
                         closeCreator()
+                    } else if (scanUiState.mode == ScannerMode.DELETE) {
+                        closeDelete()
                     }
                 }
 
@@ -132,6 +150,10 @@ class MainActivity : ComponentActivity() {
                         onCreatorNameChanged = ::updateCreatorName,
                         onConfirmOverwrite = ::confirmCreatorOverwrite,
                         onCancelOverwrite = ::cancelCreatorOverwrite,
+                        onOpenDelete = ::openDelete,
+                        onCloseDelete = ::closeDelete,
+                        onConfirmDelete = ::confirmDelete,
+                        onCancelDelete = ::cancelDelete,
                         onOpenNfcSettings = ::openNfcSettings,
                         onSelectTestCharacter = if (BuildConfig.ALLOW_DEMO_CHARACTER_PICKER) {
                             { archetype ->
@@ -145,8 +167,20 @@ class MainActivity : ComponentActivity() {
                                 scanUiState = scanUiState.copy(
                                     scanStatus = NfcScanStatus.TAG_SCANNED,
                                     scannedCharacter = demoCharacter,
-                                    statusDetail = "Demo test character loaded (no NFC tag)."
+                                    statusDetail = "Debug test character loaded (no NFC tag)."
                                 )
+                            }
+                        } else {
+                            null
+                        },
+                        onClearTestCharacter = if (BuildConfig.ALLOW_DEMO_CHARACTER_PICKER) {
+                            {
+                                scanUiState = scanUiState.copy(
+                                    scannedCharacter = null,
+                                    statusDetail = "Test character data cleared."
+                                )
+                                refreshNfcAvailability()
+                                syncReaderRouteAndMode()
                             }
                         } else {
                             null
@@ -394,6 +428,47 @@ class MainActivity : ComponentActivity() {
         syncReaderRouteAndMode()
     }
 
+    private fun openDelete() {
+        scanUiState = scanUiState.copy(
+            mode = ScannerMode.DELETE,
+            deleteState = TagDeleteState(),
+            statusDetail = null
+        )
+        syncReaderRouteAndMode()
+    }
+
+    private fun closeDelete() {
+        scanUiState = scanUiState.copy(
+            mode = ScannerMode.SCAN,
+            deleteState = TagDeleteState()
+        )
+        refreshNfcAvailability()
+        syncReaderRouteAndMode()
+    }
+
+    private fun confirmDelete() {
+        scanUiState = scanUiState.copy(
+            deleteState = scanUiState.deleteState.copy(
+                confirmCharacter = null,
+                confirmUnknownData = false,
+                allowErase = true,
+                feedbackMessage = null,
+                isFeedbackError = false
+            )
+        )
+        syncReaderRouteAndMode()
+    }
+
+    private fun cancelDelete() {
+        scanUiState = scanUiState.copy(
+            deleteState = TagDeleteState(
+                feedbackMessage = "Delete canceled.",
+                isFeedbackError = false
+            )
+        )
+        syncReaderRouteAndMode()
+    }
+
     private fun refreshNfcAvailability() {
         val adapter = nfcAdapter
         scanUiState = when {
@@ -455,6 +530,17 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        if (scanUiState.mode == ScannerMode.DELETE) {
+            val deleteState = scanUiState.deleteState
+            if (deleteState.awaitingConfirmation) {
+                return ReaderRoute.Disabled
+            }
+            return ReaderRoute.Delete(
+                expectedTagUidHex = deleteState.pendingTagUidHex,
+                allowErase = deleteState.allowErase
+            )
+        }
+
         return ReaderRoute.Scan
     }
 
@@ -494,15 +580,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleNfcIntent(intent: Intent?, enableReaderAfterward: Boolean) {
         val result = nfcTagReader.readIntent(intent) ?: return
-        if (activeCharacter != null) {
-            activeCharacter = null
-            pendingHighscoreTarget = null
-            highscoreSaveState = HighscoreSaveState.NONE
-            highscoreSaveStatus = null
-        }
-        scanUiState = scanUiState.copy(mode = ScannerMode.SCAN)
-        applyReadResult(result)
         setIntent(Intent())
+        if (activeCharacter != null || scanUiState.mode != ScannerMode.SCAN) {
+            return
+        }
+        applyReadResult(result)
         if (enableReaderAfterward) {
             syncReaderRouteAndMode()
         }
@@ -622,6 +704,91 @@ class MainActivity : ComponentActivity() {
             }
 
             is NfcWriteResult.TagAlreadyHasCharacter -> Unit
+        }
+        syncReaderRouteAndMode()
+    }
+
+    private fun applyDeleteResult(result: NfcEraseResult) {
+        when (result) {
+            is NfcEraseResult.Success -> {
+                val clearedScanned = if (
+                    result.tagUidHex != null &&
+                    scanUiState.scannedCharacter?.tagUidHex == result.tagUidHex
+                ) {
+                    null
+                } else {
+                    scanUiState.scannedCharacter
+                }
+                scanUiState = ScanUiState(
+                    mode = ScannerMode.SCAN,
+                    scanStatus = if (clearedScanned != null) {
+                        NfcScanStatus.TAG_SCANNED
+                    } else {
+                        NfcScanStatus.BLANK_TAG_DETECTED
+                    },
+                    scannedCharacter = clearedScanned,
+                    creatorState = CharacterCreatorState(
+                        selectedArchetype = scanUiState.creatorState.selectedArchetype
+                    ),
+                    statusDetail = "Saved tag data deleted — tag is now blank."
+                )
+            }
+
+            is NfcEraseResult.ConfirmRequired -> {
+                scanUiState = scanUiState.copy(
+                    deleteState = TagDeleteState(
+                        pendingTagUidHex = result.tagUidHex,
+                        confirmCharacter = result.existingCharacter,
+                        confirmUnknownData = result.hasUnknownData,
+                        allowErase = false
+                    )
+                )
+            }
+
+            NfcEraseResult.AlreadyBlank -> {
+                scanUiState = scanUiState.copy(
+                    deleteState = TagDeleteState(
+                        feedbackMessage = "Tag is already blank (no saved data found).",
+                        isFeedbackError = false
+                    )
+                )
+            }
+
+            is NfcEraseResult.WrongTag -> {
+                scanUiState = scanUiState.copy(
+                    deleteState = scanUiState.deleteState.copy(
+                        feedbackMessage = "Wrong NFC tag! Hold the same tag to confirm deletion.",
+                        isFeedbackError = true
+                    )
+                )
+            }
+
+            NfcEraseResult.TagReadOnly -> {
+                scanUiState = scanUiState.copy(
+                    deleteState = TagDeleteState(
+                        feedbackMessage = "Tag is not writable — saved data cannot be deleted.",
+                        isFeedbackError = true
+                    )
+                )
+            }
+
+            NfcEraseResult.UnsupportedTag -> {
+                scanUiState = scanUiState.copy(
+                    deleteState = TagDeleteState(
+                        feedbackMessage = "Unsupported NFC tag (NDEF required).",
+                        isFeedbackError = true
+                    )
+                )
+            }
+
+            is NfcEraseResult.EraseInterrupted -> {
+                scanUiState = scanUiState.copy(
+                    deleteState = scanUiState.deleteState.copy(
+                        feedbackMessage = result.message,
+                        isFeedbackError = true
+                    )
+                )
+            }
         }
         syncReaderRouteAndMode()
     }

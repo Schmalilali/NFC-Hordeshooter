@@ -1,13 +1,13 @@
 # NFC-Hordeshooter
 
-An Android Jetpack Compose 2D roguelike horde-shooter (`0.3.0-alpha`) where your playable character and their highscore live directly on an NFC tag.
+An Android Jetpack Compose 2D roguelike horde-shooter (`0.3.1-alpha`) where your playable character and their highscore live directly on an NFC tag.
 
 For full technical details (NFC reader/writer lifecycle, NDEF codec, game mechanics, project structure, and security notes), see [DOCUMENTATION.md](DOCUMENTATION.md).
 
 ## Features
 
 - **NFC-Backed Characters (No Local Profile Database):** Characters are read directly from and written directly to NFC tags (`Ndef` / `NdefFormatable`).
-- **In-App Character Creator:** Provision blank or rewritable NFC tags directly inside the app with an overwrite confirmation guard if a tag already holds a character.
+- **In-App Character Creator & Tag Eraser:** Provision blank or rewritable NFC tags directly inside the app (with overwrite confirmation) and delete saved tag data back to blank at any time.
 - **3 Playable Archetypes:**
   - **Cyber Ranger (`cyber_ranger`):** Fires 3 arrow projectiles in your walking direction (`100 HP`, `270 Speed`, `25 DMG`, `215 Range`).
   - **Iron Vanguard (`iron_vanguard`):** Close-range 180° half-circle swing in your walking direction (`140 HP`, `235 Speed`, `32 DMG`, `108 Range`).
@@ -44,5 +44,5 @@ For full technical details (NFC reader/writer lifecycle, NDEF codec, game mechan
 
 ## Build Variants
 
-- **`debug` (`app:assembleDebug`):** Requires a physical NFC tag (`ALLOW_DEMO_CHARACTER_PICKER = false`).
-- **`demo` (`app:assembleDemo`):** Test build (`ALLOW_DEMO_CHARACTER_PICKER = true`, `.demo` package suffix) with an in-app debug character picker for testing without NFC tags.
+- **`debug` (`app:assembleDebug`):** Full NFC support (scan, create tag, highscore write, delete tag data) **plus** an in-app no-NFC character picker (`ALLOW_DEMO_CHARACTER_PICKER = true`, `.debug` package suffix so it installs alongside `release`).
+- **`release` (`app:assembleRelease`):** Strictly requires a physical NFC tag to play (`ALLOW_DEMO_CHARACTER_PICKER = false`), while retaining **Create Tag**, highscore tag saving, and **Delete Tag Data**.

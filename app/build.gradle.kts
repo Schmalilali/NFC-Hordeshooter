@@ -9,7 +9,7 @@ plugins {
 // - PATCH: increment for gameplay changes and fixes
 val appVersionMajor = 0
 val appVersionMinor = 3
-val appVersionPatch = 0
+val appVersionPatch = 1
 val appVersionSuffix = "-alpha"
 val appVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch$appVersionSuffix"
 val appVersionCode = appVersionMajor * 10_000 + appVersionMinor * 100 + appVersionPatch
@@ -36,17 +36,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "ALLOW_DEMO_CHARACTER_PICKER", "true")
+        }
         release {
+            signingConfig = signingConfigs.getByName("debug")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
-        }
-        create("demo") {
-            initWith(getByName("debug"))
-            applicationIdSuffix = ".demo"
-            matchingFallbacks += listOf("debug")
-            buildConfigField("boolean", "ALLOW_DEMO_CHARACTER_PICKER", "true")
         }
     }
     compileOptions {

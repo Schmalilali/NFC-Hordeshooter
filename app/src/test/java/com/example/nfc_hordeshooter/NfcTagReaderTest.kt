@@ -5,6 +5,8 @@ import com.example.nfc_hordeshooter.data.TagCharacter
 import com.example.nfc_hordeshooter.nfc.NfcReadResult
 import com.example.nfc_hordeshooter.nfc.NfcTagCodec
 import com.example.nfc_hordeshooter.nfc.NfcTagReader
+import com.example.nfc_hordeshooter.nfc.NfcTagWriter
+import com.example.nfc_hordeshooter.ui.state.TagDeleteState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -129,5 +131,40 @@ class NfcTagReaderTest {
         assertNull(NfcTagReader.formatTagId(byteArrayOf()))
         assertNull(NfcTagReader.formatTagId(ByteArray(40)))
         assertNotNull(NfcTagReader.formatTagId(byteArrayOf(0x01)))
+    }
+
+    @Test
+    fun writer_isMessageBlank_treatsNullAsBlankAndDeleteStateTracksConfirmation() {
+        val writer = NfcTagWriter(reader)
+        assertTrue(writer.isMessageBlank(null))
+
+        val idle = TagDeleteState()
+        assertTrue(!idle.awaitingConfirmation)
+
+        val confirmingChar = TagDeleteState(
+            pendingTagUidHex = "04A1B2C3",
+            confirmCharacter = TagCharacter(
+                tagUidHex = "04A1B2C3",
+                archetype = CharacterArchetype.CYBER_RANGER,
+                name = "Blaze",
+                highscore = 500
+            )
+        )
+        assertTrue(confirmingChar.awaitingConfirmation)
+
+        val confirmingUnknown = TagDeleteState(confirmUnknownData = true)
+        assertTrue(confirmingUnknown.awaitingConfirmation)
+    }
+
+    @Test
+    fun writer_isExpectedTagUid_failsClosedOnNullOrMismatchedUid() {
+        val writer = NfcTagWriter(reader)
+
+        assertTrue(!writer.isExpectedTagUid(null, "04A1B2C3"))
+        assertTrue(!writer.isExpectedTagUid("", "04A1B2C3"))
+        assertTrue(!writer.isExpectedTagUid("04A1B2C3", null))
+        assertTrue(!writer.isExpectedTagUid("04A1B2C3", "DEADBEEF"))
+        assertTrue(writer.isExpectedTagUid("04A1B2C3", "04A1B2C3"))
+        assertNull(reader.readIntent(null))
     }
 }

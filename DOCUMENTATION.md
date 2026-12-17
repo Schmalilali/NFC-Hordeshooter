@@ -1,6 +1,6 @@
 # NFC-Hordeshooter – Technical Documentation
 
-**Version:** `0.3.0-alpha` · **Package:** `com.example.nfc_hordeshooter` · **Platform:** Android (Kotlin, Jetpack Compose, Material 3) · **SDK:** `minSdk = 24`, `compileSdk = 37`, `targetSdk = 37`
+**Version:** `0.3.1-alpha` · **Package:** `com.example.nfc_hordeshooter` · **Platform:** Android (Kotlin, Jetpack Compose, Material 3) · **SDK:** `minSdk = 24`, `compileSdk = 37`, `targetSdk = 37`
 
 ---
 
@@ -34,11 +34,11 @@ Instead of storing characters or save files inside the app, **every playable cha
 The project uses `MAJOR.MINOR.PATCH-alpha`:
 - **Major (`0`):** `0` during alpha; `1+` for full release.
 - **Minor (`3`):** Major feature/system updates (e.g., `0.2.0-alpha` introduced tag-only storage & creator; `0.3.0-alpha` added in-round armor leveling & enemy HP scaling).
-- **Patch (`0`):** Minor gameplay tweaks and bug fixes.
+- **Patch (`1`):** Minor gameplay/UX updates and bug fixes (`0.3.1-alpha`: highscore commit fix, NFC tag deletion, and `debug` vs `release` APK split).
 
 Two installable APK variants are configured using `BuildConfig.ALLOW_DEMO_CHARACTER_PICKER`:
-1. **`debug`** (`NFC-Hordeshooter-0.3.0-alpha-debug.apk`, `com.example.nfc_hordeshooter`): `ALLOW_DEMO_CHARACTER_PICKER = false` — requires physical NFC tags.
-2. **`demo`** (`NFC-Hordeshooter-0.3.0-alpha-demo.apk`, `com.example.nfc_hordeshooter.demo`): Inherits `debug` with `ALLOW_DEMO_CHARACTER_PICKER = true` — enables a **DEBUG TEST CHARACTERS (NO NFC)** selector on `ScanScreen` and can be installed side-by-side with the NFC-required build.
+1. **`debug`** (`NFC-Hordeshooter-0.3.1-alpha-debug.apk`, `com.example.nfc_hordeshooter.debug`): `ALLOW_DEMO_CHARACTER_PICKER = true` — includes all NFC programming features (scan, create tag, highscore write, delete tag data) **plus** an in-app no-NFC character picker and test-data reset for testing. Installs side-by-side with the release build.
+2. **`release`** (`NFC-Hordeshooter-0.3.1-alpha-release.apk`, `com.example.nfc_hordeshooter`): `ALLOW_DEMO_CHARACTER_PICKER = false` — strictly requires physical NFC tags (no way to play without a tag), while retaining **Create Tag**, NFC highscore updates, and **Delete Tag Data**.
 
 ---
 
@@ -102,7 +102,12 @@ Because this is an open-source app, users do not need pre-written tags or extern
 
 2. **Highscore Persistence (`updateHighscore`)**
    - Triggered after Game Over only if `runScore > character.highscore` and `character.isWritable == true`.
-   - **UID Verification:** Compares `formatTagId(tag.id)` against `expectedTagUidHex` (the UID of the tag that started the run). If another tag is held to the phone, `NfcTagWriter` returns `WrongTag` and refuses to overwrite it.
+   - **UID Verification & Atomic Commit:** Compares `formatTagId(tag.id)` against `expectedTagUidHex` (returning `WrongTag` if another tag is tapped) and only commits the new highscore to `activeCharacter` / `scanUiState` after `NfcWriteResult.Success`.
+
+3. **Delete Saved Tag Data (`eraseTag`)**
+   - Available in both `debug` and `release` builds via **Delete Tag Data** (`ScannerMode.DELETE`, `ReaderRoute.Delete`).
+   - First tap inspects the tag and returns `NfcEraseResult.ConfirmRequired` (showing the tag's character name and highscore, or warning about non-game NDEF data) or `AlreadyBlank` if already empty.
+   - After user confirmation, tapping the same tag writes an empty NDEF message (`TNF_EMPTY`), wiping the character and highscore so the tag returns cleanly to `BlankOrUnconfiguredTag`.
 
 ### 2.5 Activity Lifecycle & `ReaderRoute` State Machine (`MainActivity`)
 
@@ -112,9 +117,10 @@ Because this is an open-source app, users do not need pre-written tags or extern
 | :--- | :--- | :--- | :--- |
 | `ScanScreen` (`SCAN`) | `ReaderRoute.Scan` | Enabled | Reads tag (`NfcTagReader`), updates `ScanUiState` (`Success` / `BlankOrUnconfiguredTag` / `Error`). |
 | `ScanScreen` (`CREATE`, valid name, no pending overwrite modal) | `ReaderRoute.Create` | Enabled | Writes/formats tag (`NfcTagWriter`), checks overwrite guard, returns to `SCAN` on success. |
-| `ScanScreen` (`CREATE`, invalid name or awaiting overwrite choice) | `ReaderRoute.Disabled` | Disabled | Prevents accidental writes before input/confirmation is ready. |
+| `ScanScreen` (`DELETE`, no pending confirmation modal) | `ReaderRoute.Delete` | Enabled | Inspects tag for confirmation, then writes `TNF_EMPTY` on confirmed tap to erase saved data. |
+| `ScanScreen` (`CREATE` invalid/confirming, or `DELETE` confirming) | `ReaderRoute.Disabled` | Disabled | Prevents accidental writes or erases while awaiting user confirmation. |
 | Active `GameScreen` run | `ReaderRoute.Disabled` | Disabled | Prevents accidental tag touches from interrupting combat. |
-| `GameOverOverlay` with `pendingHighscoreSave == true` | `ReaderRoute.UpdateHighscore` | Enabled | Writes updated highscore if tag UID matches `expectedTagUidHex`. |
+| `GameOverOverlay` with pending highscore target | `ReaderRoute.UpdateHighscore` | Enabled | Writes updated highscore if tag UID matches `expectedTagUidHex`. |
 | `onPause()` | — | Disabled | Releases NFC reader mode when leaving foreground. |
 
 **Configuration Changes & Intent Replay Prevention:**
@@ -180,9 +186,9 @@ All leveling happens purely inside `HordeGameState` and resets to `0` on **Play 
 
 ## 5. Verification Summary
 
-- **Unit Tests (`app:testDebugUnitTest`):** **23 passed, 0 skipped, 0 failed** across `NfcTagReaderTest`, `HordeGameEngineTest`, and `ExampleUnitTest`:
-  - `NfcTagCodec` encode/decode round-trip, NTAG213 `< 144`-byte payload limit, strict rejection of invalid/blank payloads, name sanitization, RTD UTF-8/UTF-16 parsing, and tag UID formatting.
+- **Unit Tests (`app:testDebugUnitTest`):** **24 passed, 0 skipped, 0 failed** across `NfcTagReaderTest`, `HordeGameEngineTest`, and `ExampleUnitTest`:
+  - `NfcTagCodec` encode/decode round-trip, NTAG213 `< 144`-byte payload limit, strict rejection of invalid/blank payloads, name sanitization, RTD UTF-8/UTF-16 parsing, tag UID formatting, and delete-state/blank-message checks.
   - `HordeGameEngine` archetype stats, movement/clamping, all 3 attack kits, Dasher telegraph/dash range, edge spawning, enemy HP scaling with flat contact damage, XP/level-up pausing, Helmet/Chestplate/Legware stat math (including `>= 1` contact damage floor), and full run reset.
-- **APK Builds (`app:assembleDebug`, `app:assembleDemo`):**
-  - `app/build/outputs/apk/debug/NFC-Hordeshooter-0.3.0-alpha-debug.apk` (NFC tag required)
-  - `app/build/outputs/apk/demo/NFC-Hordeshooter-0.3.0-alpha-demo.apk` (test build with in-app character picker)
+- **APK Builds (`app:assembleDebug`, `app:assembleRelease`):**
+  - `app/build/outputs/apk/debug/NFC-Hordeshooter-0.3.1-alpha-debug.apk` (full NFC features + no-NFC test character picker)
+  - `app/build/outputs/apk/release/NFC-Hordeshooter-0.3.1-alpha-release.apk` (NFC tag required; Create Tag & Delete Tag Data included)

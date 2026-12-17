@@ -73,23 +73,30 @@ class NfcTagReader {
     /**
      * Liest NFC-Daten aus einem eingehenden [Intent] (`onCreate` oder `onNewIntent`)
      * ohne blockierende Tag-I/O auf dem UI-Thread.
-     * Gibt `null` zurück, wenn der Intent keine NFC-Tag-Aktion enthält.
+     * Gibt `null` zurück, wenn der Intent keine NFC-NDEF-Tag-Aktion enthält.
      */
     fun readIntent(intent: Intent?): NfcReadResult? {
-        if (intent == null || !isNfcAction(intent.action)) {
+        if (intent == null || intent.action != NfcAdapter.ACTION_NDEF_DISCOVERED) {
             return null
         }
 
-        val ndefMessages = extractNdefMessages(intent)
-        val ndefTextsFromIntent = ndefMessages.flatMap(::extractTextsFromMessage)
-        val tag = extractTag(intent)
-        val tagUidHex = formatTagId(tag?.id)
-        val ndef = tag?.let { Ndef.get(it) }
-        val isWritable = ndef?.isWritable ?: true
+        val tag: Tag?
+        val ndefMessages: List<NdefMessage>
+        try {
+            tag = extractTag(intent)
+            ndefMessages = extractNdefMessages(intent)
+        } catch (_: RuntimeException) {
+            return NfcReadResult.InvalidData("Ungültige oder beschädigte NFC-Intent-Daten.")
+        }
 
-        val ndefTexts = if (ndefTextsFromIntent.isNotEmpty()) {
-            ndefTextsFromIntent
-        } else {
+        val validTag = tag ?: return NfcReadResult.InvalidData("NFC-Intent ohne Hardware-Tag abgelehnt.")
+        val tagUidHex = formatTagId(validTag.id)
+            ?: return NfcReadResult.InvalidData("NFC-Tag besitzt keine gültige Hardware-UID.")
+
+        val ndef = Ndef.get(validTag)
+        val isWritable = ndef?.isWritable ?: true
+        val ndefTextsFromIntent = ndefMessages.flatMap(::extractTextsFromMessage)
+        val ndefTexts = ndefTextsFromIntent.ifEmpty {
             ndef?.cachedNdefMessage?.let(::extractTextsFromMessage).orEmpty()
         }
 
@@ -182,13 +189,6 @@ class NfcTagReader {
                 // Schließen darf keinen Absturz verursachen.
             }
         }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun isNfcAction(action: String?): Boolean {
-        return action == NfcAdapter.ACTION_NDEF_DISCOVERED ||
-            action == NfcAdapter.ACTION_TECH_DISCOVERED ||
-            action == NfcAdapter.ACTION_TAG_DISCOVERED
     }
 
     private fun extractTag(intent: Intent): Tag? {
