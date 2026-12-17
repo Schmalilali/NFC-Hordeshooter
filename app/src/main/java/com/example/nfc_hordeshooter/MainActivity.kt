@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private var pendingHighscoreTarget by mutableStateOf<Int?>(null)
     private var highscoreSaveState by mutableStateOf(HighscoreSaveState.NONE)
     private var highscoreSaveStatus by mutableStateOf<String?>(null)
+    private var isActivityResumed = false
 
     @Volatile
     private var currentReaderRoute: ReaderRoute = ReaderRoute.Scan
@@ -209,6 +210,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         refreshNfcAvailability()
         if (activeCharacter != null &&
             pendingHighscoreTarget != null &&
@@ -223,6 +225,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        isActivityResumed = false
         disableNfcReaderMode()
     }
 
@@ -547,22 +550,28 @@ class MainActivity : ComponentActivity() {
     private fun syncReaderRouteAndMode() {
         val route = computeDesiredReaderRoute()
         currentReaderRoute = route
-        if (route == ReaderRoute.Disabled) {
-            disableNfcReaderMode()
-        } else {
-            enableNfcReaderMode()
+        if (isActivityResumed) {
+            // Reader-Mode im Vordergrund aktiv halten (stumm bei Disabled), damit Android
+            // keinen NDEF_DISCOVERED-System-Dispatch auslöst, solange ein Tag anliegt.
+            enableNfcReaderMode(silent = route == ReaderRoute.Disabled)
         }
     }
 
-    private fun enableNfcReaderMode() {
+    private fun enableNfcReaderMode(silent: Boolean = false) {
         val adapter = nfcAdapter ?: return
         if (!adapter.isEnabled || isFinishing || isDestroyed) return
+
+        val flags = if (silent) {
+            READER_MODE_FLAGS or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+        } else {
+            READER_MODE_FLAGS
+        }
 
         try {
             adapter.enableReaderMode(
                 this,
                 readerCallback,
-                READER_MODE_FLAGS,
+                flags,
                 null
             )
         } catch (_: IllegalStateException) {
